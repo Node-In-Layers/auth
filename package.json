@@ -44,7 +44,8 @@
     },
     "@cucumber/cucumber": {
       "tmp": ">=0.2.4"
-    }
+    },
+    "semver": ">=7.8.6"
   },
   "devDependencies": {
     "@cucumber/cucumber": "^13.0.0",
@@ -101,7 +102,6 @@
     "functional-models": "^3.12.4",
     "jose": "^6.2.13",
     "jsonwebtoken": "^9.0.3",
-    "jwk-to-pem": "^2.0.7",
     "lodash": "^4.18.1",
     "modern-async": "^2.0.4",
     "uuid": "^14.0.3",
