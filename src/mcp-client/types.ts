@@ -1,9 +1,11 @@
-import type { Client } from '@node-in-layers/mcp-client/client/types.js'
-import type { ClientBasicConfig } from '@node-in-layers/mcp-client/types.js'
+import type {
+  Client,
+  CreateClientConfig,
+} from '@node-in-layers/mcp-client/client/types.js'
 import { AuthConfig } from '../types.js'
 import { ClientFeatures } from '../client/types.js'
 
-export type MCPConfig = ClientBasicConfig
+export type MCPConfig = CreateClientConfig
 
 export type AuthMcpClientConfig = MCPConfig & Partial<AuthConfig>
 

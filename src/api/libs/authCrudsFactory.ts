@@ -1,17 +1,15 @@
 import {
   memoizeValueSync,
   ModelCrudsFactory,
-  CrossLayerProps,
+  type BulkDeleteFunction,
+  type BulkInsertFunction,
+  type CreateFunction,
+  type DeleteFunction,
+  type RetrieveFunction,
+  type SearchFunction,
+  type UpdateFunction,
 } from '@node-in-layers/core'
-import {
-  DataDescription,
-  OrmModel,
-  ToObjectResult,
-  OrmModelInstance,
-  PrimaryKeyType,
-  OrmSearch,
-  OrmSearchResult,
-} from 'functional-models'
+import { DataDescription, OrmModel } from 'functional-models'
 import { isAuthCrossLayerProps } from '../../core/libs/index.js'
 
 export const create: ModelCrudsFactory = <TData extends DataDescription>(
@@ -26,71 +24,68 @@ export const create: ModelCrudsFactory = <TData extends DataDescription>(
     return model
   })
 
-  const createFunction = <IgnoreProperties extends string = ''>(
-    data: Omit<TData, IgnoreProperties> | ToObjectResult<TData>,
-    crossLayerProps?: CrossLayerProps
-  ): Promise<OrmModelInstance<TData>> => {
+  const createFunction: CreateFunction<TData> = (_data, crossLayerProps) => {
     if (!isAuthCrossLayerProps(crossLayerProps)) {
       throw new Error('Cross layer props are required')
     }
     throw new Error('Not implemented')
   }
 
-  const retrieveFunction = (
-    primaryKey: PrimaryKeyType,
-    crossLayerProps?: CrossLayerProps
-  ): Promise<OrmModelInstance<TData> | undefined> => {
+  const retrieveFunction: RetrieveFunction<TData> = (
+    _primaryKey,
+    crossLayerProps
+  ) => {
     if (!isAuthCrossLayerProps(crossLayerProps)) {
       throw new Error('Cross layer props are required')
     }
     throw new Error('Not implemented')
   }
 
-  const searchFunction = (
-    ormSearch: OrmSearch,
-    crossLayerProps?: CrossLayerProps
-  ): Promise<OrmSearchResult<TData>> => {
+  const searchFunction: SearchFunction<TData> = (
+    _ormSearch,
+    crossLayerProps
+  ) => {
     if (!isAuthCrossLayerProps(crossLayerProps)) {
       throw new Error('Cross layer props are required')
     }
     throw new Error('Not implemented')
   }
 
-  const bulkInsertFunction = async (
-    data: readonly TData[],
-    crossLayerProps?: CrossLayerProps
-  ): Promise<void> => {
+  const bulkInsertFunction: BulkInsertFunction<TData> = async (
+    _data,
+    crossLayerProps
+  ) => {
     if (!isAuthCrossLayerProps(crossLayerProps)) {
       throw new Error('Cross layer props are required')
     }
     throw new Error('Not implemented')
   }
 
-  const bulkDeleteFunction = async (
-    primaryKeys: readonly PrimaryKeyType[],
-    crossLayerProps?: CrossLayerProps
-  ): Promise<void> => {
+  const bulkDeleteFunction: BulkDeleteFunction = async (
+    _primaryKeys,
+    crossLayerProps
+  ) => {
     if (!isAuthCrossLayerProps(crossLayerProps)) {
       throw new Error('Cross layer props are required')
     }
     throw new Error('Not implemented')
   }
 
-  const updateFunction = (
-    primaryKey: PrimaryKeyType,
-    data: TData | ToObjectResult<TData>,
-    crossLayerProps?: CrossLayerProps
-  ): Promise<OrmModelInstance<TData>> => {
+  const updateFunction: UpdateFunction<TData> = (
+    _primaryKey,
+    _data,
+    crossLayerProps
+  ) => {
     if (!isAuthCrossLayerProps(crossLayerProps)) {
       throw new Error('Cross layer props are required')
     }
     throw new Error('Not implemented')
   }
 
-  const deleteFunction = async (
-    primaryKey: PrimaryKeyType,
-    crossLayerProps?: CrossLayerProps
-  ): Promise<void> => {
+  const deleteFunction: DeleteFunction = async (
+    _primaryKey,
+    crossLayerProps
+  ) => {
     if (!isAuthCrossLayerProps(crossLayerProps)) {
       throw new Error('Cross layer props are required')
     }

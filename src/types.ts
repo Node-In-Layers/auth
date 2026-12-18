@@ -1,4 +1,4 @@
-import { Config, XOR } from '@node-in-layers/core'
+import { ConfigWith, XOR } from '@node-in-layers/core'
 import { z } from 'zod'
 import {
   DataDescription,
@@ -120,6 +120,23 @@ export type OAuthOidcConfig = Readonly<{
   parsePayloadIdentifiers?: (payload: JsonObj) => OidcUserLookupIdentifiers
 }>
 
+const oidcUserLookupIdentifiersSchema: z.ZodType<OidcUserLookupIdentifiers> =
+  z.object({
+    sub: z.string().optional(),
+    iss: z.string().optional(),
+  })
+
+export const oauthOidcConfigSchema: z.ZodType<OAuthOidcConfig> = z.object({
+  issuer: z.string().optional(),
+  jwksUris: z.array(z.string()),
+  parsePayloadIdentifiers: z
+    .function({
+      input: [z.record(z.string(), z.unknown())],
+      output: oidcUserLookupIdentifiersSchema,
+    })
+    .optional(),
+})
+
 /**
  * OAuth pass-through configuration.
  */
@@ -144,6 +161,26 @@ export type OAuthPassthroughConfig = XOR<
   OAuthPassthroughEnabledConfig
 >
 
+export const oauthPassthroughConfigSchema: z.ZodType<OAuthPassthroughConfig> =
+  z.union([
+    z.object({
+      enabled: z.literal(false),
+    }),
+    z.object({
+      enabled: z.literal(true),
+      validateMode: z.enum(OAuthPassthroughValidateMode).optional(),
+      autoProvision: z.boolean().optional(),
+      claimMapping: z
+        .object({
+          email: z.string().optional(),
+          firstName: z.string().optional(),
+          lastName: z.string().optional(),
+          username: z.string().optional(),
+        })
+        .optional(),
+    }),
+  ])
+
 /**
  * OAuth token exchange per-target override configuration.
  */
@@ -154,6 +191,15 @@ export type OAuthTokenExchangeTargetConfig = Readonly<{
   scope?: string
   extraParams?: Readonly<Record<string, string>>
 }>
+
+export const oauthTokenExchangeTargetConfigSchema: z.ZodType<OAuthTokenExchangeTargetConfig> =
+  z.object({
+    tokenEndpoint: z.string().optional(),
+    audience: z.string().optional(),
+    resource: z.string().optional(),
+    scope: z.string().optional(),
+    extraParams: z.record(z.string(), z.string()).optional(),
+  })
 
 /**
  * OAuth token exchange configuration.
@@ -188,6 +234,36 @@ export type OAuthTokenExchangeConfig = XOR<
   OAuthTokenExchangeEnabledConfig
 >
 
+export const oauthTokenExchangeConfigSchema: z.ZodType<OAuthTokenExchangeConfig> =
+  z.union([
+    z.object({
+      enabled: z.literal(false),
+      targets: z
+        .record(z.string(), oauthTokenExchangeTargetConfigSchema)
+        .optional(),
+      extraParams: z.record(z.string(), z.string()).optional(),
+      defaultAudience: z.string().optional(),
+      defaultResource: z.string().optional(),
+      defaultScope: z.string().optional(),
+      tokenEndpoint: z.string().optional(),
+      clientAuth: z.enum(TokenExchangeClientAuth).optional(),
+    }),
+    z.object({
+      enabled: z.literal(true),
+      tokenEndpoint: z.string().optional(),
+      clientId: z.string().optional(),
+      clientSecret: z.string().optional(),
+      clientAuth: z.enum(TokenExchangeClientAuth).optional(),
+      defaultAudience: z.string().optional(),
+      defaultResource: z.string().optional(),
+      defaultScope: z.string().optional(),
+      targets: z
+        .record(z.string(), oauthTokenExchangeTargetConfigSchema)
+        .optional(),
+      extraParams: z.record(z.string(), z.string()).optional(),
+    }),
+  ])
+
 /**
  * OAuth2 client credentials configuration for auth client token acquisition.
  */
@@ -210,6 +286,22 @@ export type OAuthClientCredentialsConfig = XOR<
   OAuthClientCredentialsEnabledConfig
 >
 
+export const oauthClientCredentialsConfigSchema: z.ZodType<OAuthClientCredentialsConfig> =
+  z.union([
+    z.object({
+      enabled: z.literal(false),
+    }),
+    z.object({
+      enabled: z.literal(true),
+      tokenEndpoint: z.string().optional(),
+      clientId: z.string().optional(),
+      clientSecret: z.string().optional(),
+      clientAuth: z.enum(TokenExchangeClientAuth).optional(),
+      scopes: z.array(z.string()).optional(),
+      extraParams: z.record(z.string(), z.string()).optional(),
+    }),
+  ])
+
 /**
  * OAuth/OIDC configuration grouping all oauth-related auth settings.
  */
@@ -225,6 +317,19 @@ export type ApiAuthenticationOAuthConfig = Readonly<{
   clientCredentials?: OAuthClientCredentialsConfig
 }>
 
+export const apiAuthenticationOAuthConfigSchema: z.ZodType<ApiAuthenticationOAuthConfig> =
+  z.object({
+    tokenEndpoint: z.string().optional(),
+    scopes: z.array(z.string()).optional(),
+    clientId: z.string().optional(),
+    clientSecret: z.string().optional(),
+    clientAuth: z.enum(TokenExchangeClientAuth).optional(),
+    oidc: oauthOidcConfigSchema.optional(),
+    passthrough: oauthPassthroughConfigSchema.optional(),
+    tokenExchange: oauthTokenExchangeConfigSchema.optional(),
+    clientCredentials: oauthClientCredentialsConfigSchema.optional(),
+  })
+
 export type ServiceSecretDefinition = Readonly<{
   /** Secret or list of active secrets (for zero-downtime rotation) */
   secret: string | readonly string[]
@@ -233,6 +338,28 @@ export type ServiceSecretDefinition = Readonly<{
   /** Optional roles or organization assignment */
   roles?: readonly string[]
 }>
+
+const stringOrStringArraySchema = z.union([z.string(), z.array(z.string())])
+
+const partialUserSchema: z.ZodType<Partial<User>> = z.object({
+  id: z.union([z.string(), z.number()]).optional(),
+  email: z.string().optional(),
+  username: z.string().optional(),
+  firstName: z.string().optional(),
+  lastName: z.string().optional(),
+  npeOrganization: z.boolean().optional(),
+  passwordHash: z.string().optional(),
+  enabled: z.boolean().optional(),
+  createdAt: z.string().optional(),
+  updatedAt: z.string().optional(),
+})
+
+export const serviceSecretDefinitionSchema: z.ZodType<ServiceSecretDefinition> =
+  z.object({
+    secret: stringOrStringArraySchema,
+    user: partialUserSchema.optional(),
+    roles: z.array(z.string()).optional(),
+  })
 
 type _SingleSharedSecret = Readonly<{
   /** Single pre-shared secret (or list for zero-downtime rotation) */
@@ -254,6 +381,28 @@ export type SharedSecretAuthConfig = Readonly<{
   autoProvision?: boolean
 }> &
   SharedSecretAuthMode
+
+export const sharedSecretAuthConfigSchema: z.ZodType<SharedSecretAuthConfig> =
+  z.union([
+    z.object({
+      enabled: z.boolean().optional(),
+      autoProvision: z.boolean().optional(),
+      secret: stringOrStringArraySchema,
+      defaultServiceName: z.string().optional(),
+    }),
+    z.object({
+      enabled: z.boolean().optional(),
+      autoProvision: z.boolean().optional(),
+      services: z.record(
+        z.string(),
+        z.union([
+          serviceSecretDefinitionSchema,
+          z.string(),
+          z.array(z.string()),
+        ])
+      ),
+    }),
+  ])
 
 /**
  * All API-layer authentication settings: login, JWT, refresh tokens, transport paths, OAuth pass-through.
@@ -349,31 +498,48 @@ export type AuthClientConfig = Readonly<{
   credentials?: AuthClientCredentials
 }>
 
+export type AuthCoreConfigValue = Readonly<{
+  /**
+   * A replacement model for the User model.
+   * Should be in the format of
+   * domain.PluralModelName
+   */
+  userModel?: string
+  systemLevelPolicies?: readonly Policy[]
+  userPropertyOverrides?: Record<string, PropertyConfig<object>>
+  /**
+   * If this is true, then the system will require a password hash for a user.
+   */
+  allowPasswordAuthentication?: boolean
+}>
+
+export type AuthCoreConfig = Readonly<{
+  [AuthNamespace.Core]: AuthCoreConfigValue
+}>
+
+export type AuthApiConfig = Readonly<{
+  [AuthNamespace.Api]?: ApiConfig
+}>
+
+export type AuthClientDomainConfig = Readonly<{
+  [AuthNamespace.Client]?: AuthClientConfig
+}>
+
 /**
  * Auth configuration keyed by namespace: core (user model, policies) and optional API config.
  * @interface
  */
 export type AuthConfigurations = Readonly<{
-  [AuthNamespace.Core]: {
-    /**
-     * A replacement model for the User model.
-     * Should be in the format of
-     * domain.PluralModelName
-     */
-    userModel?: string
-    systemLevelPolicies: readonly Policy[]
-    userPropertyOverrides?: Record<string, PropertyConfig<object>>
-    /**
-     * If this is true, then the system will require a password hash for a user.
-     */
-    allowPasswordAuthentication?: boolean
-  }
+  [AuthNamespace.Core]: AuthCoreConfigValue
   [AuthNamespace.Client]?: AuthClientConfig
   [AuthNamespace.Api]?: ApiConfig
 }>
 
 /**
- * Full application config including auth: core config plus AuthConfigurations.
+ * Full application config including auth domain slices.
+ * Compose with ConfigWith from each domain's config type.
  * @interface
  */
-export type AuthConfig = Config & AuthConfigurations
+export type AuthConfig = ConfigWith<
+  [AuthCoreConfig, AuthApiConfig, AuthClientDomainConfig]
+>

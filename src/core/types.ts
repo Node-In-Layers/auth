@@ -8,12 +8,6 @@ import { JsonObj, PrimaryKeyType } from 'functional-models'
 import { z } from 'zod'
 import { AuthNamespace, PolicyAction, type Policy } from '../types.js'
 
-export type CoreAuthConfig = Readonly<{
-  caching?: {
-    systemAdminCheck: number
-  }
-}>
-
 export const BasicAuthRequestSchema = z.object({
   basicAuth: z.object({
     identifier: z.string(),
