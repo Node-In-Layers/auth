@@ -1,209 +1,330 @@
-import { ServicesContext } from '@node-in-layers/core'
-import axios from 'axios'
-import { AuthConfig } from '../types.js'
+import {
+  type CrossLayerProps,
+  type LayerLogger,
+  type ServicesContext,
+  sanitizeLogging,
+  state,
+} from '@node-in-layers/core'
+import { create as createHttpClientServices } from '../http-client/services.js'
+import type {
+  HttpClientServices,
+  HttpClientServicesLayer,
+} from '../http-client/types.js'
+import {
+  type AuthClientConfig,
+  type AuthConfig,
+  AuthNamespace,
+} from '../types.js'
 import {
   authResultFromState,
-  buildAuthStateFromLogin,
-  buildAuthStateFromManualState,
-  buildAuthStateFromRefresh,
-  buildOAuthFormBody,
-  buildUserFromOAuthToken,
-  extractDirectLoginCredentials,
+  authTokenStateToClientAuthState,
+  authTokenStateToClientLoginResult,
+  authTokenStateToClientRefreshResult,
+  buildHttpClientConfigForAuthClient,
+  clientAuthStateToAuthTokenState,
   hasConfiguredCredentials,
-  isEmptyLoginProps,
-  oauth2LoginApproach,
   resolveClientServiceSettings,
-  resolveOAuthClientCredentialsArgs,
-  resolveOAuthFallbackExpiresAtMs,
+  resolveClientServiceSettingsFromConfig,
   resolveRefreshTokenValue,
-  resolveUrl,
-  shouldRefreshAuthState,
+  summarizeAuthClientConfigForLog,
+  summarizeClientAuthResultForLog,
+  summarizeClientAuthStateForLog,
+  summarizeClientLoginResultForLog,
+  summarizeClientRefreshResultForLog,
+  type ClientAuthHeaderOverrides,
+  type ResolvedClientServiceSettings,
 } from './libs.js'
-import {
+import type {
+  AuthClientHandle,
+  ClientAuthResult,
   ClientAuthState,
   ClientLoginProps,
   ClientLoginResult,
+  ClientRefreshProps,
   ClientRefreshResult,
   ClientServices,
 } from './types.js'
 
-export const create = (
-  context: ServicesContext<AuthConfig>
-): ClientServices => {
-  const settings = resolveClientServiceSettings(context.config)
-  const {
-    clientConfig,
-    oauthConfig,
-    oauthClientCredentials,
-    baseUrl,
-    headers,
-    tokenRefreshBufferMs,
-    loginRequestSchema,
-    loginPath,
-    refreshPath,
-  } = settings
-  const httpClient = axios.create({
-    ...(baseUrl ? { baseURL: baseUrl } : {}),
-    ...(headers ? { headers: headers } : {}),
+const _noopInnerLogger = {
+  trace: () => undefined,
+  debug: () => undefined,
+  info: () => undefined,
+  warn: () => undefined,
+  error: () => undefined,
+}
+
+const _noopLayerLogger = {
+  ..._noopInnerLogger,
+  getInnerLogger: () => _noopInnerLogger,
+} as unknown as LayerLogger
+
+type _ResolvedHttpClientServices = Readonly<{
+  services: HttpClientServices
+  disposeOwned?: () => void
+}>
+
+const _resolveHttpClientServices = (
+  context: ServicesContext<AuthConfig, Partial<HttpClientServicesLayer>>
+): _ResolvedHttpClientServices => {
+  const existing = context.services?.[AuthNamespace.HttpClient]
+  if (existing) {
+    return { services: existing }
+  }
+  const safeContext = context.log
+    ? context
+    : {
+        ...context,
+        log: _noopLayerLogger,
+      }
+  const owned = createHttpClientServices(safeContext as ServicesContext<any>)
+  return {
+    services: owned,
+    disposeOwned: owned.dispose,
+  }
+}
+
+const _buildAuthClientHandle = (
+  settings: ResolvedClientServiceSettings,
+  httpClientServices: HttpClientServices,
+  crossLayerProps?: CrossLayerProps
+): AuthClientHandle => {
+  const headerOverridesState = state<ClientAuthHeaderOverrides | undefined>(
+    undefined
+  )
+  const pendingRefreshTokenState = state<string | undefined>(undefined)
+
+  const consumePendingRefreshToken = () => {
+    const token = pendingRefreshTokenState.get().instance()
+    pendingRefreshTokenState.set(undefined)
+    return token
+  }
+
+  const httpClientConfig = buildHttpClientConfigForAuthClient({
+    settings,
+    consumePendingRefreshToken,
   })
-  // eslint-disable-next-line functional/no-let
-  let authState: ClientAuthState | undefined
-  // eslint-disable-next-line functional/no-let
-  let refreshInFlight: Promise<ClientRefreshResult> | undefined
-  // eslint-disable-next-line functional/no-let
-  let loginInFlight: Promise<ClientLoginResult> | undefined
-
-  const _loginWithOAuthClientCredentials =
-    async (): Promise<ClientLoginResult> => {
-      const resolved = resolveOAuthClientCredentialsArgs(oauthConfig)
-      const response = await httpClient
-        .post<{
-          access_token?: string
-          expires_in?: number
-        }>(resolved.tokenEndpoint, buildOAuthFormBody(resolved), {
-          headers: {
-            'Content-Type': 'application/x-www-form-urlencoded',
-          },
-        })
-        .catch(error => {
-          authState = undefined
-          throw error
-        })
-      const token = response.data?.access_token
-      if (!token) {
-        throw new Error('OAuth2 client credentials returned no access_token')
-      }
-      const fallbackExpiresAtMs = resolveOAuthFallbackExpiresAtMs(
-        response.data?.expires_in
-      )
-      const result: ClientLoginResult = {
-        user: buildUserFromOAuthToken(token, resolved.clientId),
-        token,
-        loginApproach: oauth2LoginApproach,
-      }
-      authState = buildAuthStateFromLogin(
-        result,
-        authState,
-        fallbackExpiresAtMs
-      )
-      return result
-    }
-
-  const _refreshWithProps = async (props?: {
-    refreshToken?: string
-  }): Promise<ClientRefreshResult> => {
-    const refreshToken = resolveRefreshTokenValue(props, authState)
-    const response = await httpClient
-      .post<ClientRefreshResult>(
-        resolveUrl(baseUrl, refreshPath, Boolean(httpClient)),
-        {
-          refreshToken,
-        }
-      )
-      .catch(e => {
-        authState = undefined
-        throw e
-      })
-    authState = buildAuthStateFromRefresh(response.data, authState)
-    return response.data
-  }
-
-  const _refreshFromStoredState = async () => {
-    if (refreshInFlight) {
-      return refreshInFlight
-    }
-    refreshInFlight = _refreshWithProps({
-      refreshToken: authState?.refreshToken,
-    }).then(result => result)
-    return refreshInFlight.finally(() => {
-      refreshInFlight = undefined
-    })
-  }
-
-  const _executeLogin = async (
-    props: ClientLoginProps
-  ): Promise<ClientLoginResult> => {
-    const effectiveProps = isEmptyLoginProps(props)
-      ? extractDirectLoginCredentials(clientConfig.credentials)
-      : props
-    if (isEmptyLoginProps(effectiveProps)) {
-      if (oauthClientCredentials?.enabled) {
-        return _loginWithOAuthClientCredentials()
-      }
-      throw new Error('Invalid login request shape for auth client login')
-    }
-    const parsed = loginRequestSchema.safeParse(effectiveProps)
-    if (!parsed.success) {
-      throw new Error('Invalid login request shape for auth client login')
-    }
-    const response = await httpClient
-      .post<ClientLoginResult>(
-        resolveUrl(baseUrl, loginPath, Boolean(httpClient)),
-        effectiveProps
-      )
-      .catch(e => {
-        authState = undefined
-        refreshInFlight = undefined
-        throw e
-      })
-    authState = buildAuthStateFromLogin(response.data, authState)
-    return response.data
-  }
+  const underlying = httpClientServices.createClient(
+    httpClientConfig,
+    crossLayerProps
+  )
+  const canAutoLogin = hasConfiguredCredentials(
+    settings.clientConfig.credentials,
+    settings.oauthClientCredentials
+  )
 
   const login = async (props: ClientLoginProps): Promise<ClientLoginResult> => {
-    if (isEmptyLoginProps(props)) {
-      if (loginInFlight) {
-        return loginInFlight
-      }
-      loginInFlight = _executeLogin(props)
-      return loginInFlight.finally(() => {
-        loginInFlight = undefined
-      })
-    }
-    return _executeLogin(props)
+    const nextTokenState = await underlying.authenticate(props ?? {})
+    return authTokenStateToClientLoginResult(nextTokenState)
   }
 
-  const refresh = _refreshWithProps
+  const refresh = async (
+    props: ClientRefreshProps
+  ): Promise<ClientRefreshResult> => {
+    const currentState = underlying.getState()
+    const resolvedRefreshToken = resolveRefreshTokenValue(props, currentState)
+    if (props?.refreshToken) {
+      pendingRefreshTokenState.set(resolvedRefreshToken)
+      if (!currentState) {
+        underlying.setState({
+          accessToken: 'refresh-pending',
+          refreshToken: resolvedRefreshToken,
+        })
+      }
+    }
+    const nextTokenState = await underlying.refresh().finally(() => {
+      pendingRefreshTokenState.set(undefined)
+    })
+    return authTokenStateToClientRefreshResult(nextTokenState)
+  }
 
-  const getAuth = async () => {
-    const canAutoLogin = hasConfiguredCredentials(
-      clientConfig.credentials,
-      oauthClientCredentials
+  const getState = async (): Promise<ClientAuthState | undefined> =>
+    authTokenStateToClientAuthState(
+      underlying.getState(),
+      headerOverridesState.get().instance()
     )
-    if (shouldRefreshAuthState(authState, tokenRefreshBufferMs)) {
-      if (authState?.refreshToken) {
-        await _refreshFromStoredState()
-      } else if (canAutoLogin) {
-        await login({})
-      }
+
+  const getAuth = async (): Promise<ClientAuthResult | undefined> => {
+    const currentState = underlying.getState()
+    if (!currentState?.accessToken && !canAutoLogin) {
+      return undefined
     }
-    if (!authState?.token && canAutoLogin) {
-      await login({})
-    }
-    return authResultFromState(authState)
+    const activeTokenState = await underlying.ensureAuthenticated()
+    const clientState = authTokenStateToClientAuthState(
+      activeTokenState,
+      headerOverridesState.get().instance()
+    )
+    return authResultFromState(clientState)
   }
 
-  const getState = async () => authState
-
-  const setState = async state => {
-    authState = buildAuthStateFromManualState(state)
+  const setState = async (
+    manualState: ClientAuthState | null
+  ): Promise<void> => {
+    if (!manualState) {
+      headerOverridesState.set(undefined)
+      underlying.setState(null)
+      return
+    }
+    headerOverridesState.set(
+      manualState.header !== undefined || manualState.formatter !== undefined
+        ? {
+            header: manualState.header,
+            formatter: manualState.formatter,
+          }
+        : undefined
+    )
+    underlying.setState(clientAuthStateToAuthTokenState(manualState))
   }
 
   const logout = async () => {
-    authState = undefined
-    refreshInFlight = undefined
-    loginInFlight = undefined
+    headerOverridesState.set(undefined)
+    pendingRefreshTokenState.set(undefined)
+    underlying.logout()
     return {
       loggedOut: true as const,
     }
   }
 
+  const dispose = () => {
+    headerOverridesState.set(undefined)
+    pendingRefreshTokenState.set(undefined)
+    underlying.dispose()
+  }
+
   return {
+    http: underlying.http,
     login,
     refresh,
     getAuth,
     getState,
     setState,
     logout,
+    dispose,
+  }
+}
+
+export const create = (
+  context: ServicesContext<AuthConfig, Partial<HttpClientServicesLayer>>
+): ClientServices & Readonly<{ dispose: () => void }> => {
+  const { services: httpClientServices, disposeOwned: disposeOwnedHttpClient } =
+    _resolveHttpClientServices(context)
+  const defaultHandleState = state<AuthClientHandle | undefined>(undefined)
+  const activeHandlesState = state<readonly AuthClientHandle[]>([])
+
+  const _removeHandle = (target: AuthClientHandle) => {
+    const current = activeHandlesState.get().instance() ?? []
+    activeHandlesState.set(current.filter(item => item !== target))
+    if (defaultHandleState.get().instance() === target) {
+      defaultHandleState.set(undefined)
+    }
+  }
+
+  const _trackHandle = (handle: AuthClientHandle): AuthClientHandle => {
+    const trackedHandle: AuthClientHandle = {
+      ...handle,
+      dispose: () => {
+        _removeHandle(trackedHandle)
+        handle.dispose()
+      },
+    }
+    const current = activeHandlesState.get().instance() ?? []
+    activeHandlesState.set([...current, trackedHandle])
+    return trackedHandle
+  }
+
+  const _getDefaultHandle = (
+    crossLayerProps?: CrossLayerProps
+  ): AuthClientHandle => {
+    const existing = defaultHandleState.get().instance()
+    if (existing) {
+      return existing
+    }
+    const settings = resolveClientServiceSettings(context.config)
+    const created = _trackHandle(
+      _buildAuthClientHandle(settings, httpClientServices, crossLayerProps)
+    )
+    defaultHandleState.set(created)
+    return created
+  }
+
+  const createClient = sanitizeLogging(
+    (
+      clientConfig: AuthClientConfig,
+      crossLayerProps?: CrossLayerProps
+    ): AuthClientHandle => {
+      const settings = resolveClientServiceSettingsFromConfig(
+        clientConfig,
+        context.config?.[AuthNamespace.Api]?.authentication
+      )
+      return _trackHandle(
+        _buildAuthClientHandle(settings, httpClientServices, crossLayerProps)
+      )
+    },
+    {
+      includeArgs: summarizeAuthClientConfigForLog,
+    }
+  )
+
+  const login = sanitizeLogging(
+    (props: ClientLoginProps, crossLayerProps?: CrossLayerProps) =>
+      _getDefaultHandle(crossLayerProps).login(props),
+    {
+      includeResponse: summarizeClientLoginResultForLog,
+    }
+  )
+
+  const refresh = sanitizeLogging(
+    (props: ClientRefreshProps, crossLayerProps?: CrossLayerProps) =>
+      _getDefaultHandle(crossLayerProps).refresh(props),
+    {
+      includeResponse: summarizeClientRefreshResultForLog,
+    }
+  )
+
+  const getAuth = sanitizeLogging(
+    (crossLayerProps?: CrossLayerProps) =>
+      _getDefaultHandle(crossLayerProps).getAuth(),
+    {
+      includeResponse: summarizeClientAuthResultForLog,
+    }
+  )
+
+  const getState = sanitizeLogging(
+    (crossLayerProps?: CrossLayerProps) =>
+      _getDefaultHandle(crossLayerProps).getState(),
+    {
+      includeResponse: summarizeClientAuthStateForLog,
+    }
+  )
+
+  const setState = sanitizeLogging(
+    (authState: ClientAuthState | null, crossLayerProps?: CrossLayerProps) =>
+      _getDefaultHandle(crossLayerProps).setState(authState),
+    {
+      includeArgs: summarizeClientAuthStateForLog,
+    }
+  )
+
+  const logout = (crossLayerProps?: CrossLayerProps) =>
+    _getDefaultHandle(crossLayerProps).logout()
+
+  const dispose = () => {
+    const handles = activeHandlesState.get().instance() ?? []
+    activeHandlesState.set([])
+    defaultHandleState.set(undefined)
+    handles.forEach(handle => {
+      handle.dispose()
+    })
+    disposeOwnedHttpClient?.()
+  }
+
+  return {
+    createClient,
+    login,
+    refresh,
+    getAuth,
+    getState,
+    setState,
+    logout,
+    dispose,
   }
 }

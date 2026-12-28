@@ -1,5 +1,6 @@
 import { assert } from 'chai'
 import sinon from 'sinon'
+import { getFunctionLoggingOptions } from '@node-in-layers/core'
 import { create } from '../../../src/client/features.js'
 import { AuthNamespace } from '../../../src/types.js'
 
@@ -61,6 +62,21 @@ describe('/src/client/features.ts', () => {
       assert.equal(refresh.callCount, 1)
       assert.equal(getAuth.callCount, 1)
       assert.equal(logout.callCount, 1)
+
+      const loginPolicy = getFunctionLoggingOptions(features.login)
+      const refreshPolicy = getFunctionLoggingOptions(features.refresh)
+      const getAuthPolicy = getFunctionLoggingOptions(features.getAuth)
+      const getStatePolicy = getFunctionLoggingOptions(features.getState)
+      const setStatePolicy = getFunctionLoggingOptions(features.setState)
+
+      assert.isTrue(loginPolicy?.omitArgs)
+      assert.isFunction(loginPolicy?.includeResponse)
+      assert.isTrue(refreshPolicy?.omitArgs)
+      assert.isFunction(refreshPolicy?.includeResponse)
+      assert.isFunction(getAuthPolicy?.includeResponse)
+      assert.isFunction(getStatePolicy?.includeResponse)
+      assert.isFunction(setStatePolicy?.includeArgs)
+      assert.isTrue(setStatePolicy?.omitResponse)
     })
   })
 })

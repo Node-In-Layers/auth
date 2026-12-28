@@ -379,6 +379,31 @@ describe('/src/api/internal-transport-libs.ts', () => {
       assert.isTrue(res.json.calledOnceWith(result))
     })
 
+    it('should not forward Express next function as crossLayerProps', async () => {
+      const result = { ok: true } as any
+      const login = sinon.stub().resolves(result)
+      const handler = createLoginHandler(login)
+      const expressNext = sinon.stub()
+
+      const req: any = {
+        body: { sharedSecretAuth: { secret: 's3cr3t' } },
+        ip: '127.0.0.1',
+        headers: { 'user-agent': 'agent' },
+      }
+      const res = createMockRes()
+
+      await handler(req, res, expressNext as any)
+
+      assert.equal(login.callCount, 1)
+      assert.equal(login.firstCall.args.length, 1)
+      assert.deepEqual(login.firstCall.args[0], {
+        request: { sharedSecretAuth: { secret: 's3cr3t' } },
+        ip: '127.0.0.1',
+        userAgent: 'agent',
+      })
+      assert.isTrue(res.json.calledOnceWith(result))
+    })
+
     it('should respond with 401 when login feature returns error object', async () => {
       const error = createErrorObject('CODE', 'msg')
       const login = sinon.stub().resolves(error)
@@ -429,6 +454,31 @@ describe('/src/api/internal-transport-libs.ts', () => {
         )
       )
       assert.isTrue(res.status.notCalled)
+      assert.isTrue(res.json.calledOnceWith(result))
+    })
+
+    it('should not forward Express next function as crossLayerProps', async () => {
+      const result = { refreshed: true } as any
+      const refresh = sinon.stub().resolves(result)
+      const handler = createRefreshHandler(refresh)
+      const expressNext = sinon.stub()
+
+      const req: any = {
+        body: { refreshToken: 'ref-1' },
+        ip: '127.0.0.1',
+        headers: { 'user-agent': 'agent' },
+      }
+      const res = createMockRes()
+
+      await handler(req, res, expressNext as any)
+
+      assert.equal(refresh.callCount, 1)
+      assert.equal(refresh.firstCall.args.length, 1)
+      assert.deepEqual(refresh.firstCall.args[0], {
+        request: { refreshToken: 'ref-1' },
+        ip: '127.0.0.1',
+        userAgent: 'agent',
+      })
       assert.isTrue(res.json.calledOnceWith(result))
     })
 

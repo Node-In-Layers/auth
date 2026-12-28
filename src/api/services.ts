@@ -9,7 +9,7 @@ import type {
 } from '@node-in-layers/core'
 import jwt from 'jsonwebtoken'
 import { createRemoteJWKSet, jwtVerify, type JWTPayload } from 'jose'
-import { getModel } from '@node-in-layers/core'
+import { getModel, sanitizeLogging } from '@node-in-layers/core'
 import { asyncMap } from 'modern-async'
 import {
   DatastoreValueType,
@@ -51,6 +51,14 @@ import {
   resolveTokenExchangeTokenEndpoint,
   verifyPasswordHash,
   resolveSharedSecretService,
+  summarizeJwksPayloadForLog,
+  summarizeJwtForLog,
+  summarizeLoginFeatureArgsForLog,
+  summarizeRefreshResultForLog,
+  summarizeRefreshTokenResultForLog,
+  summarizeTokenExchangeRequestForLog,
+  summarizeTokenExchangeResultForLog,
+  summarizeUserForLog,
   type _JwtPayload,
   getHeaders,
 } from './internal-libs.js'
@@ -643,7 +651,7 @@ export const create = (context: ServicesContext<AuthConfig>): ApiServices => {
 
   const oidcAuthLogin: LoginApproach = async (props, CrossLayerProps) => {
     const log = context.log.getInnerLogger('oidcAuthLogin', CrossLayerProps)
-    log.trace('oidcAuthLogin', { props })
+
     const token = (props?.request as _LoginRequest)?.oidcAuth?.token
     if (!token) {
       log.warn('No token provided')
@@ -653,14 +661,20 @@ export const create = (context: ServicesContext<AuthConfig>): ApiServices => {
       .then(async () => {
         const payload = await verifyWithJwks(token, authConfig)
         if (!_isJwtPayload(payload)) {
-          log.warn('Invalid JWT payload', { payload })
+          log.warn('Invalid JWT payload', {
+            payload: summarizeJwksPayloadForLog(payload),
+          })
           return undefined
         }
-        log.trace('Valid JWT payload', { payload })
+        log.trace('Valid JWT payload', {
+          payload: summarizeJwksPayloadForLog(payload),
+        })
         const identifiers = _parseOidcIdentifiers(payload)
         log.trace('Parsed OIDC identifiers', { identifiers })
         const user = await _resolveEnabledUserFromIdentifiers(identifiers)
-        log.trace('Resolved enabled user', { user })
+        log.trace('Resolved enabled user', {
+          user: summarizeUserForLog(user),
+        })
         return user
       })
       .catch(e => {
@@ -775,22 +789,66 @@ export const create = (context: ServicesContext<AuthConfig>): ApiServices => {
     }
 
   return {
-    getPassthroughHttpClient,
-    exchangeAccessToken,
-    getOnBehalfOfHttpClient,
-    buildJwt,
-    buildRefreshToken,
+    getPassthroughHttpClient: sanitizeLogging(getPassthroughHttpClient),
+    exchangeAccessToken: sanitizeLogging(exchangeAccessToken, {
+      includeArgs: summarizeTokenExchangeRequestForLog,
+      includeResponse: summarizeTokenExchangeResultForLog,
+    }),
+    getOnBehalfOfHttpClient: sanitizeLogging(getOnBehalfOfHttpClient, {
+      includeArgs: summarizeTokenExchangeRequestForLog,
+    }),
+    buildJwt: sanitizeLogging(buildJwt, {
+      includeArgs: summarizeUserForLog,
+      includeResponse: summarizeJwtForLog,
+    }),
+    buildRefreshToken: sanitizeLogging(buildRefreshToken, {
+      includeArgs: summarizeUserForLog,
+      includeResponse: summarizeRefreshTokenResultForLog,
+    }),
     cleanupRefreshTokens,
-    refreshToken,
-    validateJwt,
-    verifyJwtWithJwks,
-    getOidcUserLookupIdentifiers,
-    findUserByOidcIdentifiers,
-    provisionOidcPassthroughUser,
-    apiKeyAuthLogin,
-    oidcAuthLogin,
-    basicAuthLogin,
-    sharedSecretAuthLogin,
+    refreshToken: sanitizeLogging(refreshToken, {
+      includeResponse: summarizeRefreshResultForLog,
+    }),
+    validateJwt: sanitizeLogging(validateJwt, {
+      includeResponse: summarizeUserForLog,
+    }),
+    verifyJwtWithJwks: sanitizeLogging(verifyJwtWithJwks, {
+      includeResponse: summarizeJwksPayloadForLog,
+    }),
+    getOidcUserLookupIdentifiers: sanitizeLogging(
+      getOidcUserLookupIdentifiers,
+      {
+        includeArgs: summarizeJwksPayloadForLog,
+        omitResponse: false,
+      }
+    ),
+    findUserByOidcIdentifiers: sanitizeLogging(findUserByOidcIdentifiers, {
+      omitArgs: false,
+      includeResponse: summarizeUserForLog,
+    }),
+    provisionOidcPassthroughUser: sanitizeLogging(
+      provisionOidcPassthroughUser,
+      {
+        includeArgs: (_payload, identifiers) => ({ identifiers }),
+        includeResponse: summarizeUserForLog,
+      }
+    ),
+    apiKeyAuthLogin: sanitizeLogging(apiKeyAuthLogin, {
+      includeArgs: summarizeLoginFeatureArgsForLog,
+      includeResponse: summarizeUserForLog,
+    }),
+    oidcAuthLogin: sanitizeLogging(oidcAuthLogin, {
+      includeArgs: summarizeLoginFeatureArgsForLog,
+      includeResponse: summarizeUserForLog,
+    }),
+    basicAuthLogin: sanitizeLogging(basicAuthLogin, {
+      includeArgs: summarizeLoginFeatureArgsForLog,
+      includeResponse: summarizeUserForLog,
+    }),
+    sharedSecretAuthLogin: sanitizeLogging(sharedSecretAuthLogin, {
+      includeArgs: summarizeLoginFeatureArgsForLog,
+      includeResponse: summarizeUserForLog,
+    }),
     getUserCruds,
   }
 }

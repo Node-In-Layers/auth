@@ -710,5 +710,82 @@ describe('/src/http-client/services.ts', () => {
       assert.deepEqual(policy?.includeArgs, customIncludeArgs)
       assert.isTrue(policy?.omitResponse)
     })
+
+    it('should dispose all tracked clients, cancel background refresh timers, and remain idempotent when layer dispose() runs', async () => {
+      const clock = sinon.useFakeTimers({ now: 1_700_000_000_000 })
+      const authAdapter = sinon.stub<Parameters<AxiosAdapter>>()
+      authAdapter.callsFake(async config =>
+        makeAxiosResponse(config, {
+          access_token: 'bg-tok-1',
+          refresh_token: 'bg-ref-1',
+          expires_in: 120,
+        })
+      )
+      const apiAdapter = sinon.stub<Parameters<AxiosAdapter>>()
+      apiAdapter.callsFake(async config =>
+        makeAxiosResponse(config, { ok: true })
+      )
+
+      const { context } = createServicesContext()
+      const services = create(context)
+
+      const clientA = services.createClient({
+        baseUrl: 'https://a.example.com',
+        http: { axiosConfig: { adapter: apiAdapter } },
+        login: {
+          path: '/token',
+          axiosConfig: { adapter: authAdapter },
+          method: {
+            type: AuthMethodType.ApiKey,
+            apiKey: 'k-a',
+          },
+        },
+        refresh: {
+          path: '/refresh',
+          strategy: RefreshStrategy.Background,
+          bufferMs: 30_000,
+        },
+      })
+
+      const clientB = services.createClient({
+        baseUrl: 'https://b.example.com',
+        http: { axiosConfig: { adapter: apiAdapter } },
+        login: {
+          path: '/token',
+          axiosConfig: { adapter: authAdapter },
+          method: {
+            type: AuthMethodType.ClientCredentials,
+            clientId: 'cid',
+            clientSecret: 'csec',
+          },
+        },
+        refresh: {
+          path: '/refresh',
+          strategy: RefreshStrategy.Background,
+          bufferMs: 30_000,
+        },
+      })
+
+      await clientA.authenticate({})
+      await clientB.authenticate({})
+      assert.isDefined(clientA.getState())
+      assert.isDefined(clientB.getState())
+      const callsBeforeDispose = authAdapter.callCount
+
+      // Manually disposing clientA removes it from tracking and is idempotent
+      clientA.dispose()
+      clientA.dispose()
+      assert.isUndefined(clientA.getState())
+      assert.isDefined(clientB.getState())
+
+      // Layer dispose tears down remaining tracked clients (clientB) and cancels background timers
+      services.dispose()
+      services.dispose()
+      assert.isUndefined(clientB.getState())
+
+      // Advancing past refresh window must not fire any background refresh requests
+      await clock.tickAsync(200_000)
+      assert.equal(authAdapter.callCount, callsBeforeDispose)
+    })
   })
 })

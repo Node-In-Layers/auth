@@ -1,6 +1,6 @@
 import { assert } from 'chai'
 import { describe, it } from 'mocha'
-import { schema } from '../../../src/client/config.js'
+import { authClientConfigSchema, schema } from '../../../src/client/config.js'
 import { AuthNamespace } from '../../../src/types.js'
 
 describe('/src/client/config.ts', () => {
@@ -51,6 +51,20 @@ describe('/src/client/config.ts', () => {
       }
       const actual = schema.safeParse(input)
       assert.isFalse(actual.success)
+    })
+  })
+
+  describe('#authClientConfigSchema', () => {
+    it('should validate a standalone AuthClientConfig for createClient()', () => {
+      assert.isTrue(
+        authClientConfigSchema.safeParse({
+          baseUrl: 'https://secondary.example.com',
+          credentials: {
+            sharedSecretAuth: { secret: 's3cr3t' },
+          },
+        }).success
+      )
+      assert.isFalse(authClientConfigSchema.safeParse({}).success)
     })
   })
 })

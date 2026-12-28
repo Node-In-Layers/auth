@@ -2,6 +2,7 @@ import { assert } from 'chai'
 import * as sinon from 'sinon'
 import jwt from 'jsonwebtoken'
 import axios from 'axios'
+import { getFunctionLoggingOptions } from '@node-in-layers/core'
 import {
   AuthNamespace,
   TokenExchangeClientAuth,
@@ -519,6 +520,90 @@ describe('/src/api/services.ts', () => {
       assert.isTrue(createStub.calledOnce)
       const [opts] = createStub.firstCall.args
       assert.equal(opts.headers.Authorization, 'Bearer downstream-token')
+    })
+  })
+
+  describe('sanitizeLogging policies', () => {
+    it('should attach sanitizeLogging policies to sensitive api services so tokens and secrets are never logged', () => {
+      const context = createBaseContext()
+      stubCoreModels(context)
+      const services = createAuthApiServices(context)
+
+      const validateJwtPolicy = getFunctionLoggingOptions(services.validateJwt)
+      assert.isTrue(validateJwtPolicy?.omitArgs)
+      assert.deepEqual(
+        (validateJwtPolicy?.includeResponse as (u: any) => unknown)({
+          id: 'u-1',
+          enabled: true,
+          passwordHash: 'super-secret-hash',
+        }),
+        { userId: 'u-1', enabled: true }
+      )
+
+      const buildJwtPolicy = getFunctionLoggingOptions(services.buildJwt)
+      assert.deepEqual(
+        (buildJwtPolicy?.includeResponse as (r: any) => unknown)({
+          token: 'secret-jwt',
+        }),
+        { hasToken: true }
+      )
+
+      const refreshTokenPolicy = getFunctionLoggingOptions(
+        services.refreshToken
+      )
+      assert.isTrue(refreshTokenPolicy?.omitArgs)
+      assert.deepEqual(
+        (refreshTokenPolicy?.includeResponse as (r: any) => unknown)({
+          user: { id: 'u-1', passwordHash: 'secret' },
+          token: 'new-jwt',
+          refreshToken: 'new-ref',
+        }),
+        { userId: 'u-1', hasToken: true, hasRefreshToken: true }
+      )
+
+      const sharedSecretPolicy = getFunctionLoggingOptions(
+        services.sharedSecretAuthLogin
+      )
+      assert.deepEqual(
+        (sharedSecretPolicy?.includeArgs as (props: any) => unknown)({
+          request: { sharedSecretAuth: { secret: 'raw-secret' } },
+          ip: '127.0.0.1',
+          userAgent: 'axios',
+        }),
+        {
+          ip: '127.0.0.1',
+          userAgent: 'axios',
+          requestKeys: ['sharedSecretAuth'],
+        }
+      )
+
+      const exchangePolicy = getFunctionLoggingOptions(
+        services.exchangeAccessToken
+      )
+      assert.deepEqual(
+        (exchangePolicy?.includeArgs as (props: any) => unknown)({
+          target: 'billing',
+          subjectToken: 'raw-subject-jwt',
+        }),
+        { target: 'billing', hasSubjectToken: true }
+      )
+      assert.deepEqual(
+        (exchangePolicy?.includeResponse as (r: any) => unknown)({
+          accessToken: 'raw-downstream-jwt',
+          tokenType: 'Bearer',
+          expiresInSeconds: 300,
+        }),
+        { hasAccessToken: true, tokenType: 'Bearer', expiresInSeconds: 300 }
+      )
+
+      assert.isTrue(
+        getFunctionLoggingOptions(services.getPassthroughHttpClient)
+          ?.omitResponse
+      )
+      assert.isTrue(
+        getFunctionLoggingOptions(services.getOnBehalfOfHttpClient)
+          ?.omitResponse
+      )
     })
   })
 })

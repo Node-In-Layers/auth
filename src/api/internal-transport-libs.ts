@@ -2,6 +2,7 @@ import flow from 'lodash/flow.js'
 import {
   Config,
   createErrorObject,
+  CrossLayerProps,
   isErrorObject,
   NilAnnotatedFunction,
   type Response,
@@ -121,6 +122,17 @@ export const createProtectedMiddleware =
 
 const _isRecord = (value: unknown): value is Record<string, unknown> =>
   Boolean(value) && typeof value === 'object'
+
+const _isCrossLayerProps = (value: unknown): value is CrossLayerProps => {
+  if (!_isRecord(value)) {
+    return false
+  }
+  const logging = value.logging
+  if (!_isRecord(logging)) {
+    return false
+  }
+  return Boolean(logging.ids || logging.overrides || logging.otel)
+}
 
 const _getMcpRpcMethodFromBody = (body: unknown): string | undefined => {
   if (!_isRecord(body) || typeof body.method !== 'string') {
@@ -257,7 +269,7 @@ export const createLoginHandler =
   (
     login: NilAnnotatedFunction<LoginFeatureProps, LoginResult>
   ): ApiRouteHandler =>
-  async (req, res, crossLayerProps) => {
+  async (req, res, maybeCrossLayerProps) => {
     const request =
       req.body && typeof req.body === 'object' ? (req.body as JsonObj) : {}
     const userAgentRaw = req.headers['user-agent']
@@ -268,9 +280,9 @@ export const createLoginHandler =
       ip: req.ip,
       userAgent,
     }
-    const result = !crossLayerProps
-      ? await login(loginProps)
-      : await login(loginProps, crossLayerProps)
+    const result = _isCrossLayerProps(maybeCrossLayerProps)
+      ? await login(loginProps, maybeCrossLayerProps)
+      : await login(loginProps)
     if (isErrorObject(result)) {
       res.status(NOT_AUTHORIZED).json(result)
       return
@@ -282,7 +294,7 @@ export const createRefreshHandler =
   (
     refresh: NilAnnotatedFunction<RefreshFeatureProps, RefreshResult>
   ): ApiRouteHandler =>
-  async (req, res, crossLayerProps) => {
+  async (req, res, maybeCrossLayerProps) => {
     const request =
       req.body && typeof req.body === 'object' ? (req.body as JsonObj) : {}
     const userAgentRaw = req.headers['user-agent']
@@ -293,9 +305,9 @@ export const createRefreshHandler =
       ip: req.ip,
       userAgent,
     }
-    const result = !crossLayerProps
-      ? await refresh(refreshProps)
-      : await refresh(refreshProps, crossLayerProps)
+    const result = _isCrossLayerProps(maybeCrossLayerProps)
+      ? await refresh(refreshProps, maybeCrossLayerProps)
+      : await refresh(refreshProps)
     if (isErrorObject(result)) {
       res.status(NOT_AUTHORIZED).json(result)
       return

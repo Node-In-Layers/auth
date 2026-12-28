@@ -5,6 +5,7 @@ export * from './core/types.js'
 export * from './api/types.js'
 
 export * as client from './client/index.js'
+export { authClientConfigSchema } from './client/config.js'
 export * from './client/types.js'
 
 export * as httpClient from './http-client/index.js'

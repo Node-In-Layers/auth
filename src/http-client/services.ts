@@ -504,6 +504,9 @@ const _buildAuthenticatedHttpClient = (
   }
 
   const dispose = () => {
+    if (disposedState.get().instance()) {
+      return
+    }
     disposedState.set(true)
     logout()
     http.interceptors.request.eject(requestInterceptorId)
@@ -524,9 +527,15 @@ const _buildAuthenticatedHttpClient = (
 
 export const create = (
   context: ServicesContext<ConfigWith<[HttpClientDomainConfig]>>
-): HttpClientServices => {
+): HttpClientServices & Readonly<{ dispose: () => void }> => {
   const loggingOverride =
     context.config[AuthNamespace.HttpClient]?.logging?.createClient
+  const activeClientsState = state<readonly AuthenticatedHttpClient[]>([])
+
+  const _removeClient = (target: AuthenticatedHttpClient) => {
+    const current = activeClientsState.get().instance() ?? []
+    activeClientsState.set(current.filter(item => item !== target))
+  }
 
   const createClient = sanitizeLogging(
     (
@@ -534,14 +543,33 @@ export const create = (
       crossLayerProps?: CrossLayerProps
     ): AuthenticatedHttpClient => {
       const log = context.log.getInnerLogger('createClient', crossLayerProps)
-      return _buildAuthenticatedHttpClient(clientConfig, log)
+      const client = _buildAuthenticatedHttpClient(clientConfig, log)
+      const trackedClient: AuthenticatedHttpClient = {
+        ...client,
+        dispose: () => {
+          _removeClient(trackedClient)
+          client.dispose()
+        },
+      }
+      const current = activeClientsState.get().instance() ?? []
+      activeClientsState.set([...current, trackedClient])
+      return trackedClient
     },
     loggingOverride ?? {
       includeArgs: summarizeConfigForLog,
     }
   )
 
+  const dispose = () => {
+    const clients = activeClientsState.get().instance() ?? []
+    activeClientsState.set([])
+    clients.forEach(client => {
+      client.dispose()
+    })
+  }
+
   return {
     createClient,
+    dispose,
   }
 }

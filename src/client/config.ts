@@ -32,7 +32,10 @@ const authClientCredentialsSchema: z.ZodType<AuthClientCredentials> = z.object({
   oauth: apiAuthenticationOAuthConfigSchema.optional(),
 })
 
-const authClientConfigSchema: z.ZodType<AuthClientConfig> = z.object({
+/**
+ * Composable Zod schema for {@link AuthClientConfig}.
+ */
+export const authClientConfigSchema: z.ZodType<AuthClientConfig> = z.object({
   baseUrl: z.string(),
   headers: z.record(z.string(), z.string()).optional(),
   loginPath: z.string().optional(),

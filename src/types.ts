@@ -66,6 +66,7 @@ export enum AuthNamespace {
   Core = '@node-in-layers/auth/core',
   Api = '@node-in-layers/auth/api',
   McpClient = '@node-in-layers/auth/mcp-client',
+  RestClient = '@node-in-layers/auth/rest-client',
   Client = '@node-in-layers/auth/client',
   HttpClient = '@node-in-layers/auth/http-client',
 }

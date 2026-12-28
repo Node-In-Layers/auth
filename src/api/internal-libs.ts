@@ -13,6 +13,12 @@ import {
   TokenExchangeClientAuth,
 } from '../types.js'
 import type {
+  LoginFeatureProps,
+  LoginResult,
+  RefreshFeatureProps,
+  RefreshResult,
+  RefreshTokenResult,
+  SystemJwt,
   TokenExchangeRequest,
   TokenExchangeResult,
   User,
@@ -573,3 +579,145 @@ export const parseTokenExchangeResponseData = (
     scope: resultScope,
   }
 }
+
+export const summarizeLoginFeatureArgsForLog = (
+  props?: LoginFeatureProps
+): JsonObj => ({
+  ...(props?.ip !== undefined ? { ip: props.ip } : {}),
+  ...(props?.userAgent !== undefined ? { userAgent: props.userAgent } : {}),
+  requestKeys:
+    props?.request && typeof props.request === 'object'
+      ? Object.keys(props.request)
+      : [],
+})
+
+export const summarizeLoginResultForLog = (result: unknown): JsonObj => {
+  if (isErrorObject(result)) {
+    return {
+      error: {
+        code: result.error.code,
+        message: result.error.message,
+      },
+    }
+  }
+  const loginResult = result as LoginResult | undefined
+  return {
+    ...(loginResult?.user?.id !== undefined
+      ? { userId: loginResult.user.id }
+      : {}),
+    ...(loginResult?.loginApproach !== undefined
+      ? { loginApproach: loginResult.loginApproach }
+      : {}),
+    hasToken: Boolean(loginResult?.token),
+    hasRefreshToken: Boolean(loginResult?.refreshToken),
+  }
+}
+
+export const summarizeAuthenticateResultForLog = (result: unknown): JsonObj => {
+  if (isErrorObject(result)) {
+    return {
+      error: {
+        code: result.error.code,
+        message: result.error.message,
+      },
+    }
+  }
+  const user = result as User | undefined
+  if (!user) {
+    return { authenticated: true }
+  }
+  return {
+    ...(user.id !== undefined ? { userId: user.id } : {}),
+    ...(user.enabled !== undefined ? { enabled: user.enabled } : {}),
+  }
+}
+
+export const summarizeRefreshFeatureArgsForLog = (
+  props?: RefreshFeatureProps
+): JsonObj => {
+  const req = props?.request as { refreshToken?: string } | undefined
+  return {
+    ...(props?.ip !== undefined ? { ip: props.ip } : {}),
+    ...(props?.userAgent !== undefined ? { userAgent: props.userAgent } : {}),
+    hasRefreshToken: Boolean(req?.refreshToken),
+  }
+}
+
+export const summarizeRefreshResultForLog = (result: unknown): JsonObj => {
+  if (isErrorObject(result)) {
+    return {
+      error: {
+        code: result.error.code,
+        message: result.error.message,
+      },
+    }
+  }
+  const refreshResult = result as RefreshResult | undefined
+  return {
+    ...(refreshResult?.user?.id !== undefined
+      ? { userId: refreshResult.user.id }
+      : {}),
+    hasToken: Boolean(refreshResult?.token),
+    hasRefreshToken: Boolean(refreshResult?.refreshToken),
+  }
+}
+
+export const summarizeUserForLog = (
+  user: User | undefined
+): JsonObj | undefined =>
+  user
+    ? {
+        ...(user.id !== undefined ? { userId: user.id } : {}),
+        ...(user.enabled !== undefined ? { enabled: user.enabled } : {}),
+      }
+    : undefined
+
+export const summarizeJwtForLog = (
+  jwtResult: SystemJwt | undefined
+): JsonObj => ({
+  hasToken: Boolean(jwtResult?.token),
+})
+
+export const summarizeRefreshTokenResultForLog = (
+  tokenResult: RefreshTokenResult | undefined
+): JsonObj => ({
+  ...(tokenResult?.expiresAt !== undefined
+    ? { expiresAt: tokenResult.expiresAt }
+    : {}),
+  ...(tokenResult?.ttlSeconds !== undefined
+    ? { ttlSeconds: tokenResult.ttlSeconds }
+    : {}),
+  hasToken: Boolean(tokenResult?.token),
+})
+
+export const summarizeJwksPayloadForLog = (payload: unknown): JsonObj => {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return {}
+  }
+  const obj = payload as Record<string, unknown>
+  return {
+    ...(typeof obj.sub === 'string' ? { sub: obj.sub } : {}),
+    ...(typeof obj.iss === 'string' ? { iss: obj.iss } : {}),
+  }
+}
+
+export const summarizeTokenExchangeRequestForLog = (
+  props?: TokenExchangeRequest
+): JsonObj => ({
+  ...(props?.target !== undefined ? { target: props.target } : {}),
+  hasSubjectToken: Boolean(props?.subjectToken),
+  ...(props?.audience !== undefined ? { audience: props.audience } : {}),
+  ...(props?.resource !== undefined ? { resource: props.resource } : {}),
+  ...(props?.scope !== undefined ? { scope: props.scope } : {}),
+})
+
+export const summarizeTokenExchangeResultForLog = (
+  result: TokenExchangeResult | undefined
+): JsonObj => ({
+  hasAccessToken: Boolean(result?.accessToken),
+  ...(result?.tokenType !== undefined ? { tokenType: result.tokenType } : {}),
+  ...(result?.expiresInSeconds !== undefined
+    ? { expiresInSeconds: result.expiresInSeconds }
+    : {}),
+  ...(result?.scope !== undefined ? { scope: result.scope } : {}),
+})

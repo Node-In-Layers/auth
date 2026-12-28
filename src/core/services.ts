@@ -1,6 +1,10 @@
 import merge from 'lodash/merge.js'
 import { asyncMap } from 'modern-async'
-import { getModel, ServicesContext } from '@node-in-layers/core'
+import {
+  getModel,
+  sanitizeLogging,
+  ServicesContext,
+} from '@node-in-layers/core'
 import {
   DatastoreValueType,
   PrimaryKeyType,
@@ -81,8 +85,23 @@ export const create = (context: ServicesContext): AuthCoreServices => {
   }
 
   return {
-    isUserSystemAdmin,
-    isOrganizationAdmin,
-    getUserOrganizationAttributes,
+    isUserSystemAdmin: sanitizeLogging(isUserSystemAdmin, {
+      includeArgs: user => ({ userId: user?.id }),
+      omitResponse: false,
+    }),
+    isOrganizationAdmin: sanitizeLogging(isOrganizationAdmin, {
+      includeArgs: (user, organizationId) => ({
+        userId: user?.id,
+        organizationId,
+      }),
+      omitResponse: false,
+    }),
+    getUserOrganizationAttributes: sanitizeLogging(
+      getUserOrganizationAttributes,
+      {
+        includeArgs: user => ({ userId: user?.id }),
+        omitResponse: false,
+      }
+    ),
   }
 }
