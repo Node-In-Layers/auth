@@ -782,6 +782,464 @@ Helper functions exported by this package:
 
 ---
 
+# Generic Authenticated HTTP Client (`@node-in-layers/auth/http-client`)
+
+`@node-in-layers/auth/http-client` is a **general-purpose, provider-agnostic authenticated HTTP client** domain built on Axios. It serves as a reusable foundation for Node In Layers systems as well as for calling **any external or third-party service** that follows standard authentication patterns (OAuth2 client credentials, username/password, client certificates / mTLS, API keys, or custom token flows).
+
+> **When NOT to use this domain:** If you are only authenticating to another Node In Layers system running `@node-in-layers/auth`, you do **not** need `@node-in-layers/auth/http-client`. Use `@node-in-layers/auth/client` (or `@node-in-layers/auth/mcp-client/entries.js`) instead, which is already wired to NIL's built-in login, refresh, and user model contracts.
+
+## Key Characteristics
+
+- **Frontend-safe (Universal):** The main domain and pure helpers contain zero Node built-ins. You can use it identically on a backend, in a frontend / browser app, or when building an SDK/client. Node-only helpers (such as mTLS `https.Agent` creation from PEM files) live under a separate import path (`@node-in-layers/auth/http-client/libs/mtls.js`) so browser bundles stay clean.
+- **Reusable Auth Configurations:** Real applications rarely talk to just one external system. They can integrate with `systemA`, `systemB`, `systemC`, each with its own endpoint, credentials, and token lifecycle. This package gives you a **composable `HttpClientConfig` type and Zod schema (`httpClientConfigSchema`)** to embed directly inside each of your own domain configs, and a focused `createClient(config)` service function.
+- **Simple Interface:** This domain exposes a single function `services.createClient(config)` which provides an axios client based on the configuration passed in. Everything else is handled behind the scenes.
+- **Automatic token lifecycle & fail-fast safety:** Handles initial login, flexible expiry parsing (`Date`, ISO datetime, Unix seconds/ms, `expiresIn` seconds, `expiresInMs`, or JWT `exp` claim), single-flight coalesced refresh (on-request by default, or opt-in background timer), single 401 retry, secret-safe logging (`sanitizeLogging`), and fail-fast errors if refresh fails.
+
+## Composing Config Across Your System
+
+Embed `HttpClientConfig` in your domain types and `httpClientConfigSchema` in your domain Zod config schema:
+
+```typescript
+// src/systemA/types.ts
+import type { ConfigWith } from '@node-in-layers/core'
+import type { HttpClientConfig } from '@node-in-layers/auth'
+
+export type SystemAConfig = Readonly<{
+  systemA: Readonly<{
+    auth: HttpClientConfig
+  }>
+}>
+
+export type AppConfig = ConfigWith<[SystemAConfig]>
+```
+
+```typescript
+// src/systemA/config.ts
+import { z } from 'zod'
+import { httpClientConfigSchema } from '@node-in-layers/auth'
+
+export const schema = z.looseObject({
+  systemA: z.object({
+    auth: httpClientConfigSchema,
+  }),
+})
+```
+
+Register the `httpClient` domain in your NIL system's `domains` array
+
+```typescript
+import { CoreNamespace } from '@node-in-layers/core'
+import { AuthMethodType, httpClient } from '@node-in-layers/auth'
+import * as systemA from './systemA/index.js'
+
+const config = {
+  [CoreNamespace.root]: {
+    // Add domain here
+    domains: [httpClient, systemA],
+    layerOrder: ['services', 'features'],
+  },
+  systemA: {
+    // Set the authentication configurations
+    auth: {
+      baseUrl: 'https://api.system-a.example.com',
+      login: {
+        baseUrl: 'https://auth.system-a.example.com',
+        path: '/oauth/token',
+        method: {
+          type: AuthMethodType.ClientCredentials,
+          clientId: process.env.SYSTEM_A_CLIENT_ID!,
+          clientSecret: process.env.SYSTEM_A_CLIENT_SECRET!,
+          scopes: ['orders:read', 'orders:write'],
+        },
+      },
+    },
+  },
+}
+```
+
+### Nested Configuration Structure (`HttpClientConfig`)
+
+```typescript
+type HttpClientConfig = Readonly<{
+  /** Base URL for target API requests on `client.http`. */
+  baseUrl?: string
+
+  /** Target API Axios client settings (`headers`, `timeoutMs`, `axiosConfig`). */
+  http?: Readonly<{
+    headers?: Readonly<Record<string, string>>
+    timeoutMs?: number
+    axiosConfig?: Readonly<AxiosRequestConfig>
+  }>
+
+  /** Initial authentication / login endpoint, strategy, headers, and response parsing. */
+  login?: Readonly<{
+    baseUrl?: string
+    path?: string
+    httpMethod?: HttpMethod
+    headers?: Readonly<Record<string, string>>
+    axiosConfig?: Readonly<AxiosRequestConfig>
+    method?: HttpClientAuthMethod
+    parseResponse?: ParseTokenResponseFn
+    autoAuthenticateOnRequest?: boolean
+  }>
+
+  /** How the active token is attached to outgoing API requests. */
+  authorization?: Readonly<{
+    header?: string
+    formatHeader?: FormatAuthorizationHeaderFn
+    applyToRequest?: ApplyAuthToRequestFn
+  }>
+
+  /** Token refresh endpoint, strategy, timing, retry, and error handling. */
+  refresh?: Readonly<{
+    path?: string
+    httpMethod?: HttpMethod
+    headers?: Readonly<Record<string, string>>
+    tokenField?: string
+    buildRequest?: (args: BuildRefreshRequestArgs) => AxiosRequestConfig
+    parseResponse?: ParseTokenResponseFn
+    strategy?: RefreshStrategy
+    bufferMs?: number
+    retryOn401?: boolean
+    reauthenticateWhenNoRefreshToken?: boolean
+    fallbackToAuthenticateOnFailure?: boolean
+    minBackgroundDelayMs?: number
+    onError?: (error: ErrorObject) => void
+  }>
+}>
+```
+
+---
+
+## Situations & Flows
+
+### 1. The 99% Case: Backend Service Calling an Authenticated External API
+
+Call `createClient(context.config.systemA.auth)` once when your domain's services layer initializes, then use `client.http` (a standard `AxiosInstance`) for all requests.
+
+On the first request, the client automatically authenticates, attaches `Authorization: Bearer <token>`, refreshes ahead of expiry on subsequent requests (coalescing concurrent calls into a single refresh), retries once on a `401`, and throws immediately if refresh fails.
+
+```typescript
+// src/systemA/services.ts
+import type { ServicesContext } from '@node-in-layers/core'
+import {
+  AuthNamespace,
+  type HttpClientServicesLayer,
+} from '@node-in-layers/auth'
+import type { AppConfig } from './types.js'
+
+export const create = (
+  context: ServicesContext<AppConfig, HttpClientServicesLayer>
+) => {
+  // NOTE: This does not "do" anything, it is just setup and ready to be used throughout the lifetime of the system
+  const client = context.services[AuthNamespace.HttpClient].createClient(
+    context.config.systemA.auth
+  )
+
+  const getOrder = async (orderId: string) => {
+    // If this is the first time its called, it will run through authentication.
+    const { data } = await client.http.get(`/orders/${orderId}`)
+    return data
+  }
+
+  return {
+    getOrder,
+  }
+}
+```
+
+### 2. Integrating with Multiple External Systems (`systemA`, `systemB`, `systemC`)
+
+Because `createClient(config)` takes the config object directly, a single NIL application can talk to any number of unrelated external systems, each with completely isolated Axios instances, token state, refresh locks, and auth strategies:
+
+```typescript
+// System config
+const config = {
+  [CoreNamespace.root]: {
+    domains: [httpClient, systemA, systemB, systemC],
+    layerOrder: ['services', 'features'],
+  },
+  systemA: {
+    // Oauth Example
+    auth: {
+      baseUrl: 'https://api.system-a.example.com',
+      login: {
+        path: '/oauth/token',
+        method: {
+          type: AuthMethodType.ClientCredentials,
+          clientId: process.env.SYSTEM_A_ID!,
+          clientSecret: process.env.SYSTEM_A_SECRET!,
+        },
+      },
+    },
+  },
+  systemB: {
+    // Username and passwords
+    auth: {
+      baseUrl: 'https://api.system-b.example.com',
+      login: {
+        path: '/v1/sessions',
+        method: {
+          type: AuthMethodType.UsernamePassword,
+          username: process.env.SYSTEM_B_USER!,
+          password: process.env.SYSTEM_B_PASSWORD!,
+        },
+      },
+      refresh: {
+        path: '/v1/sessions/refresh',
+      },
+    },
+  },
+  systemC: {
+    // API Keys
+    auth: {
+      baseUrl: 'https://api.system-c.example.com',
+      authorization: {
+        header: 'X-API-Key',
+        formatHeader: token => token,
+      },
+      login: {
+        method: {
+          type: AuthMethodType.ApiKey,
+          apiKey: process.env.SYSTEM_C_KEY!,
+          exchangeForToken: false,
+        },
+      },
+    },
+  },
+}
+```
+
+Each domain creates its own client once in its `services.create()` using its own slice (`context.config.systemA.auth`, `context.config.systemB.auth`, `context.config.systemC.auth`), so all callers within that domain share the same client instance and token cache without any cross-system coupling.
+
+### 3. Frontend / Browser Interactive Login, Session Hydration, and SDKs
+
+In a browser app or user-facing SDK, credentials are not known at startup. The user enters them at runtime (or you hydrate an existing session from storage). To do this, omit static credentials from `login.method` in the configuration and use the client handle's lifecycle methods (`authenticate`, `getState`, `setState`, `logout`):
+
+```typescript
+import {
+  AuthMethodType,
+  AuthNamespace,
+  type HttpClientServicesLayer,
+} from '@node-in-layers/auth'
+
+export const create = (
+  context: ServicesContext<AppConfig, HttpClientServicesLayer>
+) => {
+  const client = context.services[AuthNamespace.HttpClient].createClient({
+    baseUrl: 'https://api.example.com',
+    authorization: {
+      header: 'X-Auth-Token',
+      formatHeader: token => `Token ${token}`,
+    },
+    login: {
+      path: '/auth/login',
+      method: {
+        type: AuthMethodType.UsernamePassword,
+      },
+    },
+    refresh: {
+      path: '/auth/refresh',
+    },
+  })
+
+  // Interactive login with runtime credentials
+  const login = async (username: string, password: string) =>
+    client.authenticate({ username, password })
+
+  // Hydrate an existing session (e.g. from storage on page load)
+  const restoreSession = (accessToken: string, expiresAt: string) => {
+    client.setState({ accessToken, expiresAt })
+  }
+
+  // Clear tokens and stop any timers on logout
+  const logout = () => {
+    client.logout()
+  }
+
+  const getProfile = async () => {
+    const { data } = await client.http.get('/me')
+    return data
+  }
+
+  return {
+    login,
+    restoreSession,
+    logout,
+    getProfile,
+    getAuthState: () => client.getState(),
+  }
+}
+```
+
+### 4. Node mTLS Client Certificate Auth with Custom Initial Login Headers & Form Body
+
+For backend-to-backend services that authenticate with a client TLS certificate/key (e.g. an mTLS token endpoint requiring `application/x-www-form-urlencoded` form fields and custom `login.headers`), import the **Node-only** mTLS helper from `@node-in-layers/auth/http-client/libs/mtls.js`:
+
+```typescript
+import { AuthMethodType, AuthNamespace } from '@node-in-layers/auth'
+import { createMtlsHttpsAgentFromFiles } from '@node-in-layers/auth/http-client/libs/mtls.js'
+
+const mtlsAgent = createMtlsHttpsAgentFromFiles({
+  certPath: '/path/to/client.crt',
+  keyPath: '/path/to/client.key',
+  // Set false only when connecting to internal/self-signed endpoints (equivalent to curl -k)
+  rejectUnauthorized: false,
+})
+
+const client = context.services[AuthNamespace.HttpClient].createClient({
+  baseUrl: 'https://api.internal.example.com',
+  login: {
+    path: 'https://auth.internal.example.com/token',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+    },
+    method: {
+      type: AuthMethodType.ClientCertificate,
+      httpsAgent: mtlsAgent,
+      // Also attach the mTLS agent to API requests on client.http (default: true)
+      useCertForApiRequests: true,
+      clientId: 'npe-direct-grant',
+      sendAsFormUrlEncoded: true,
+      body: {
+        grant_type: 'password',
+        scope: 'openid profile email',
+      },
+    },
+  },
+})
+
+const { data } = await client.http.get('/secure-resource')
+```
+
+### 5. Proactive Background Token Refresh
+
+By default, tokens are checked and refreshed **on-request** (`RefreshStrategy.OnRequest`). If you prefer to refresh proactively on a timer ahead of expiry—so user/API requests never pay refresh latency—opt into `RefreshStrategy.Background`:
+
+```typescript
+import {
+  AuthMethodType,
+  AuthNamespace,
+  RefreshStrategy,
+} from '@node-in-layers/auth'
+
+const client = context.services[AuthNamespace.HttpClient].createClient({
+  baseUrl: 'https://api.example.com',
+  login: {
+    path: '/oauth/token',
+    method: {
+      type: AuthMethodType.ClientCredentials,
+      clientId: process.env.CLIENT_ID!,
+      clientSecret: process.env.CLIENT_SECRET!,
+    },
+  },
+  refresh: {
+    path: '/oauth/refresh',
+    strategy: RefreshStrategy.Background,
+    bufferMs: 60_000, // refresh 60s before expiry
+    onError: error => {
+      // Observe background refresh failures (token state is cleared on failure)
+      context.log.error('Background token refresh failed', error)
+    },
+  },
+})
+
+// Call client.dispose() during graceful shutdown to clear the timer and eject interceptors
+```
+
+### 6. Custom / Non-Standard Auth Providers & Advanced Hooks
+
+When an external provider uses a non-standard token exchange, custom response format, or custom header injection (such as HMAC signing or multi-header auth), use `AuthMethodType.Custom` or override the parser/request hooks:
+
+```typescript
+import { AuthMethodType, AuthNamespace } from '@node-in-layers/auth'
+
+const client = context.services[AuthNamespace.HttpClient].createClient({
+  baseUrl: 'https://legacy-partner.example.com',
+  login: {
+    method: {
+      type: AuthMethodType.Custom,
+      // authHttpClient is a dedicated AxiosInstance with NO auth interceptors (avoids recursion)
+      authenticate: async ({ authHttpClient, credentials }) => {
+        const { data } = await authHttpClient.post('/custom-handshake', {
+          ...credentials,
+          client: 'my-app',
+        })
+        return {
+          accessToken: data.sessionJwt,
+          refreshToken: data.renewalKey,
+          expiresAt: data.validUntilIso, // Date, ISO string, Unix sec/ms, expiresIn, or JWT exp
+        }
+      },
+      refresh: async ({ authHttpClient, state }) => {
+        const { data } = await authHttpClient.post('/custom-renew', {
+          renewalKey: state.refreshToken,
+        })
+        return {
+          accessToken: data.sessionJwt,
+          refreshToken: data.renewalKey,
+          expiresIn: data.ttlSeconds,
+        }
+      },
+    },
+  },
+})
+```
+
+You can also customize individual pieces without replacing the entire auth method:
+
+- `login.parseResponse` / `refresh.parseResponse` — map any non-standard JSON response body into `{ accessToken, refreshToken?, tokenType?, expiresAt?, expiresIn?, expiresInMs?, metadata? }`.
+- `refresh.buildRequest` — construct a custom `AxiosRequestConfig` for refresh calls.
+- `authorization.header` & `authorization.formatHeader` — customize header name and value format (defaults to `Authorization: Bearer <token>`).
+- `authorization.applyToRequest` — low-level hook returning a new Axios request config when auth requires multiple headers or custom request signing.
+- `http.headers` / `login.headers` / `refresh.headers` — target headers specifically to API calls, initial login, or refresh calls.
+
+### 7. Optional Domain Config: Customizing `sanitizeLogging`
+
+By default, `[AuthNamespace.HttpClient]` needs no root config entry—`createClient` is automatically wrapped with `@node-in-layers/core`'s `sanitizeLogging`, logging only a secret-free summary (`baseUrl`, `login.baseUrl`, `login.path`, `login.method.type`, `refresh.path`, `refresh.strategy`) and omitting the returned client object.
+
+If you want to control exactly what gets logged in cross-layer wrap logs for `createClient` (using any `@node-in-layers/core` `FunctionLoggingOptions` such as `includeArgs`, `omitArgs`, `omitData`, or `ignore`), add an optional `[AuthNamespace.HttpClient]` slice to your system config:
+
+```typescript
+import { AuthNamespace } from '@node-in-layers/auth'
+
+const config = {
+  // ...
+  [AuthNamespace.HttpClient]: {
+    logging: {
+      createClient: {
+        // Choose exactly what to include from the HttpClientConfig argument
+        includeArgs: clientConfig => ({
+          baseUrl: clientConfig.baseUrl,
+          authMethodType: clientConfig.login?.method?.type,
+        }),
+        // Or omit args completely:
+        // omitArgs: true,
+        // Or suppress wrap logs for createClient entirely:
+        // ignore: true,
+      },
+    },
+  },
+}
+```
+
+## Client Handle Reference (`AuthenticatedHttpClient`)
+
+Every call to `context.services[AuthNamespace.HttpClient].createClient(config)` returns an `AuthenticatedHttpClient`:
+
+| Member                                | Purpose                                                                                                         |
+| ------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `client.http`                         | **(99% use case)** Standard `AxiosInstance` with request/response auth interceptors attached.                   |
+| `client.authenticate(credentials)`    | Explicitly authenticate. Pass `{}` to use configured credentials, or a credentials object for runtime login.    |
+| `client.refresh()`                    | Explicitly trigger a coalesced token refresh. Throws and clears state on failure.                               |
+| `client.ensureAuthenticated()`        | Ensure a valid, non-expiring token exists (authenticating or refreshing as needed) and return `AuthTokenState`. |
+| `client.getState()`                   | Synchronously read the current in-memory `AuthTokenState` (or `undefined`).                                     |
+| `client.setState(tokenState \| null)` | Manually seed/hydrate token state, or pass `null` to clear state.                                               |
+| `client.logout()`                     | Clear in-memory token state and stop any background refresh timer.                                              |
+| `client.dispose()`                    | Clear state/timers and eject Axios interceptors (call on graceful shutdown or when discarding a client).        |
+
+---
+
 # Unfinished Design Notes
 
 # Authorization Features Implementations

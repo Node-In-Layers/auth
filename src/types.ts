@@ -8,6 +8,10 @@ import {
   JsonObj,
 } from 'functional-models'
 import type { User } from './core/types.js'
+import type {
+  HttpClientDomainConfig,
+  HttpClientDomainConfigValue,
+} from './http-client/types.js'
 
 /** Policy rule action: allow or deny access. */
 export enum PolicyAction {
@@ -63,6 +67,7 @@ export enum AuthNamespace {
   Api = '@node-in-layers/auth/api',
   McpClient = '@node-in-layers/auth/mcp-client',
   Client = '@node-in-layers/auth/client',
+  HttpClient = '@node-in-layers/auth/http-client',
 }
 
 /** Registered login approach service names for the API layer. */
@@ -532,6 +537,7 @@ export type AuthClientDomainConfig = Readonly<{
 export type AuthConfigurations = Readonly<{
   [AuthNamespace.Core]: AuthCoreConfigValue
   [AuthNamespace.Client]?: AuthClientConfig
+  [AuthNamespace.HttpClient]?: HttpClientDomainConfigValue
   [AuthNamespace.Api]?: ApiConfig
 }>
 
@@ -541,5 +547,10 @@ export type AuthConfigurations = Readonly<{
  * @interface
  */
 export type AuthConfig = ConfigWith<
-  [AuthCoreConfig, AuthApiConfig, AuthClientDomainConfig]
+  [
+    AuthCoreConfig,
+    AuthApiConfig,
+    AuthClientDomainConfig,
+    HttpClientDomainConfig,
+  ]
 >
