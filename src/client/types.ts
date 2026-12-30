@@ -27,8 +27,7 @@ export type ClientAuthState = Readonly<{
 
 export type ClientLoginRequest = z.infer<typeof DefaultLoginRequestSchema>
 export type ClientLoginProps =
-  | ClientLoginRequest
-  | Readonly<Record<string, never>>
+  ClientLoginRequest | Readonly<Record<string, never>>
 
 export type ClientRefreshRequest = Readonly<{
   refreshToken?: string

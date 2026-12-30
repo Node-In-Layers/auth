@@ -561,8 +561,7 @@ export const clientAuthStateToAuthTokenState = (
   clientState: ClientAuthState
 ): AuthTokenState => {
   const normalized = buildAuthStateFromManualState(clientState) as
-    | ClientAuthState
-    | undefined
+    ClientAuthState | undefined
   const metadata: JsonObj = {
     ...(clientState.user
       ? { user: clientState.user as unknown as JsonObj }

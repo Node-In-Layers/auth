@@ -465,8 +465,7 @@ const _buildAuthenticatedHttpClient = (
     async (error: AxiosError) => {
       const status = error?.response?.status
       const originalConfig = error?.config as
-        | _RetryableRequestConfig
-        | undefined
+        _RetryableRequestConfig | undefined
       const canRetry =
         retryOn401 &&
         refreshStrategy !== RefreshStrategy.Disabled &&
