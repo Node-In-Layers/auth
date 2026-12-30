@@ -786,6 +786,203 @@ describe('/src/http-client/services.ts', () => {
       // Advancing past refresh window must not fire any background refresh requests
       await clock.tickAsync(200_000)
       assert.equal(authAdapter.callCount, callsBeforeDispose)
+      clock.restore()
+    })
+
+    it('should cover authenticate failure, non-Error throws, unauthenticated refresh, concurrent refresh dedupe, fallback re-auth, expired non-refreshable tokens, and background refresh failure', async () => {
+      const { context } = createServicesContext()
+      const services = create(context)
+
+      // 1. No baseUrl, no login config, http.headers present; runtime authenticate error (Error & non-Error)
+      const failingAdapter = sinon.stub<Parameters<AxiosAdapter>>()
+      failingAdapter.onCall(0).rejects(new Error('auth boom'))
+      failingAdapter.onCall(1).callsFake(() => Promise.reject('raw-auth-err'))
+      const bareClient = services.createClient({
+        http: {
+          headers: { 'x-app': '1' },
+          axiosConfig: { adapter: failingAdapter },
+        },
+        login: { axiosConfig: { adapter: failingAdapter } },
+      })
+      const bareNoLogin = services.createClient({})
+      assert.isDefined(bareNoLogin.http)
+      bareNoLogin.dispose()
+
+      const err1 = await bareClient
+        .authenticate({ credentials: { u: '1' } })
+        .then(
+          () => undefined,
+          e => e as Error
+        )
+      assert.equal(err1?.message, 'auth boom')
+
+      const err2 = await bareClient
+        .authenticate({ credentials: { u: '1' } })
+        .then(
+          () => undefined,
+          e => e as Error
+        )
+      assert.equal(err2?.message, 'Failed to authenticate HTTP client')
+
+      // Refresh while unauthenticated
+      const errUnauthRefresh = await bareClient.refresh().then(
+        () => undefined,
+        e => e as Error
+      )
+      assert.match(errUnauthRefresh?.message || '', /not authenticated/)
+
+      // Expired token that cannot be refreshed or re-authenticated
+      bareClient.setState({
+        accessToken: 'expired-tok',
+        expiresAtMs: Date.now() - 10_000,
+      })
+      const errExpired = await bareClient.ensureAuthenticated().then(
+        () => undefined,
+        e => e as Error
+      )
+      assert.match(errExpired?.message || '', /expired and cannot be refreshed/)
+      bareClient.dispose()
+
+      // 2. Concurrent authenticate & refresh deduplication + non-Error refresh failure
+      let resolveAuth!: (val: any) => void
+      let resolveRefresh!: (val: any) => void
+      const dedupeAdapter = sinon.stub<Parameters<AxiosAdapter>>()
+      dedupeAdapter.onCall(0).callsFake(
+        config =>
+          new Promise(resolve => {
+            resolveAuth = () =>
+              resolve(
+                makeAxiosResponse(config, {
+                  access_token: 'authed-tok',
+                  refresh_token: 'ref-1',
+                })
+              )
+          })
+      )
+      dedupeAdapter.onCall(1).callsFake(
+        config =>
+          new Promise(resolve => {
+            resolveRefresh = () =>
+              resolve(
+                makeAxiosResponse(config, {
+                  access_token: 'refreshed-tok',
+                  refresh_token: 'ref-2',
+                })
+              )
+          })
+      )
+      dedupeAdapter
+        .onCall(2)
+        .callsFake(() => Promise.reject('raw-refresh-error'))
+
+      const dedupeClient = services.createClient({
+        baseUrl: 'https://api.example.com',
+        login: {
+          axiosConfig: { adapter: dedupeAdapter },
+          method: { type: AuthMethodType.ApiKey, apiKey: 'k-dedupe' },
+        },
+        refresh: { fallbackToAuthenticateOnFailure: false },
+      })
+      const a1 = dedupeClient.authenticate({})
+      const a2 = dedupeClient.authenticate({})
+      await Promise.resolve()
+      await Promise.resolve()
+      resolveAuth(undefined)
+      const [ar1, ar2] = await Promise.all([a1, a2])
+      assert.equal(ar1.accessToken, 'authed-tok')
+      assert.equal(ar2.accessToken, 'authed-tok')
+      assert.equal(dedupeAdapter.callCount, 1)
+
+      const p1 = dedupeClient.refresh()
+      const p2 = dedupeClient.refresh()
+      await Promise.resolve()
+      await Promise.resolve()
+      resolveRefresh(undefined)
+      const [r1, r2] = await Promise.all([p1, p2])
+      assert.equal(r1.accessToken, 'refreshed-tok')
+      assert.equal(r2.accessToken, 'refreshed-tok')
+      assert.equal(dedupeAdapter.callCount, 2)
+
+      const rawRefreshErr = await dedupeClient.refresh().then(
+        () => undefined,
+        e => e as Error
+      )
+      assert.equal(
+        rawRefreshErr?.message,
+        'Failed to refresh HTTP client token'
+      )
+      dedupeClient.dispose()
+
+      // 3. Fallback to re-authenticate on refresh failure
+      const fallbackAdapter = sinon.stub<Parameters<AxiosAdapter>>()
+      fallbackAdapter.onCall(0).rejects(new Error('refresh failed'))
+      fallbackAdapter.onCall(1).callsFake(async config =>
+        makeAxiosResponse(config, {
+          access_token: 'reauthed-tok',
+        })
+      )
+      const fallbackClient = services.createClient({
+        baseUrl: 'https://api.example.com',
+        login: {
+          axiosConfig: { adapter: fallbackAdapter },
+          method: {
+            type: AuthMethodType.ApiKey,
+            apiKey: 'k-1',
+          },
+        },
+        refresh: {
+          fallbackToAuthenticateOnFailure: true,
+        },
+      })
+      fallbackClient.setState({ accessToken: 'old', refreshToken: 'bad-ref' })
+      const fallbackRes = await fallbackClient.refresh()
+      assert.equal(fallbackRes.accessToken, 'reauthed-tok')
+      fallbackClient.dispose()
+
+      // 4. Background refresh: no expiresAtMs returns early, and failed background refresh invokes onError
+      const clock = sinon.useFakeTimers({ now: 1_700_000_000_000 })
+      const onError = sinon.stub()
+      const bgAdapter = sinon.stub<Parameters<AxiosAdapter>>()
+      bgAdapter.onCall(0).callsFake(async config =>
+        makeAxiosResponse(config, {
+          access_token: 'no-exp-tok',
+        })
+      )
+      bgAdapter.onCall(1).callsFake(async config =>
+        makeAxiosResponse(config, {
+          access_token: 'exp-tok',
+          refresh_token: 'bg-ref',
+          expires_in: 120,
+        })
+      )
+      bgAdapter.onCall(2).rejects(new Error('bg refresh failed'))
+
+      const bgClient = services.createClient({
+        baseUrl: 'https://api.example.com',
+        login: {
+          axiosConfig: { adapter: bgAdapter },
+          method: {
+            type: AuthMethodType.ApiKey,
+            apiKey: 'k-bg',
+          },
+        },
+        refresh: {
+          strategy: RefreshStrategy.Background,
+          bufferMs: 30_000,
+          fallbackToAuthenticateOnFailure: false,
+          onError,
+        },
+      })
+
+      try {
+        await bgClient.authenticate({})
+        await bgClient.authenticate({})
+        await clock.tickAsync(100_000)
+        assert.equal(onError.callCount, 1)
+      } finally {
+        bgClient.dispose()
+        clock.restore()
+      }
     })
   })
 })

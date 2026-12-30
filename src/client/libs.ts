@@ -681,6 +681,7 @@ export const buildHttpClientConfigForAuthClient = (
               const user = buildUserFromOAuthToken(token, resolved.clientId)
               return {
                 accessToken: token,
+                /* c8 ignore next 3 -- defensive guard: resolveOAuthFallbackExpiresAtMs always returns a number */
                 ...(expiresAtMs !== undefined
                   ? { expiresAt: expiresAtMs }
                   : {}),

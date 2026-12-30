@@ -1,5 +1,6 @@
 import { assert } from 'chai'
 import {
+  addUserToCrossLayerProps,
   buildCustomUserModelReference,
   parseCustomUserModelReference,
 } from '../../../src/api/libs.js'
@@ -57,6 +58,25 @@ describe('/src/api/libs.ts', () => {
       assert.throws(() => {
         parseCustomUserModelReference('domain. ')
       }, /Invalid auth core userModel/)
+    })
+  })
+
+  describe('#addUserToCrossLayerProps()', () => {
+    it('should return undefined when the request has no user', async () => {
+      const actual = await addUserToCrossLayerProps({} as any)
+      assert.isUndefined(actual)
+    })
+
+    it('should return the request user', async () => {
+      const user = {
+        id: 'u-1',
+        email: 'user@example.com',
+        firstName: 'Pat',
+        lastName: 'User',
+        enabled: true,
+      }
+      const actual = await addUserToCrossLayerProps({ user } as any)
+      assert.deepEqual(actual, { user })
     })
   })
 })

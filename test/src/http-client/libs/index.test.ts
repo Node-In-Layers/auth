@@ -356,5 +356,192 @@ describe('/src/http-client/libs/index.ts', () => {
       assert.equal(actual.login?.path, '/login')
       assert.equal(baseConfig.http.headers['x-shared'], 'from-base')
     })
+
+    it('should handle empty configs and merge axiosConfig, authorization, and refresh options', () => {
+      const emptyActual = mergeHttpClientConfig({})
+      assert.deepEqual(emptyActual, {})
+
+      const fullActual = mergeHttpClientConfig({
+        baseConfig: {
+          http: { timeoutMs: 1000, axiosConfig: { timeout: 1000 } },
+          login: { path: '/login', axiosConfig: { timeout: 2000 } },
+          authorization: { header: 'X-Auth' },
+          refresh: { path: '/refresh', headers: { 'x-r': '1' } },
+        },
+        overrides: {
+          http: { axiosConfig: { maxRedirects: 2 } },
+          login: { axiosConfig: { maxRedirects: 1 } },
+          refresh: { path: '/refresh-v2' },
+        },
+      })
+      assert.equal(fullActual.http?.timeoutMs, 1000)
+      assert.equal(fullActual.http?.axiosConfig?.maxRedirects, 2)
+      assert.equal(fullActual.login?.axiosConfig?.maxRedirects, 1)
+      assert.equal(fullActual.authorization?.header, 'X-Auth')
+      assert.equal(fullActual.refresh?.path, '/refresh-v2')
+      assert.deepEqual(fullActual.refresh?.headers, { 'x-r': '1' })
+
+      const noHeadersRefresh = mergeHttpClientConfig({
+        baseConfig: {
+          http: { timeoutMs: 500 },
+          login: { path: '/l' },
+          refresh: { path: '/r' },
+        },
+      })
+      assert.isUndefined(noHeadersRefresh.http?.headers)
+      assert.isUndefined(noHeadersRefresh.login?.headers)
+      assert.isUndefined(noHeadersRefresh.refresh?.headers)
+    })
+  })
+
+  describe('#edge cases for expiry, jwt, parsing, url, and auth attachment', () => {
+    it('should handle invalid, empty, non-positive, and numeric-string expiry inputs', () => {
+      assert.isUndefined(
+        normalizeExpiresAtMs({
+          response: { accessToken: 't', expiresAt: new Date('invalid') },
+        })
+      )
+      assert.isUndefined(
+        normalizeExpiresAtMs({
+          response: { accessToken: 't', expiresAt: '   ' },
+        })
+      )
+      assert.isUndefined(
+        normalizeExpiresAtMs({
+          response: { accessToken: 't', expiresAt: 'not-a-date' },
+        })
+      )
+      assert.isUndefined(
+        normalizeExpiresAtMs({
+          response: { accessToken: 't', expiresAt: 0 },
+        })
+      )
+      assert.isUndefined(
+        normalizeExpiresAtMs({
+          response: { accessToken: 't', expiresAt: -10 },
+        })
+      )
+      assert.isUndefined(
+        normalizeExpiresAtMs({
+          response: { accessToken: 't', expiresAt: Number.NaN },
+        })
+      )
+
+      const parsed = defaultParseAuthResponse({
+        access_token: 'tok',
+        expires_in: '120',
+        expires_in_ms: 5000,
+        expires_at: 1_700_000_000,
+      })
+      assert.equal(parsed.expiresIn, 120)
+      assert.equal(parsed.expiresInMs, 5000)
+      assert.equal(parsed.expiresAt, 1_700_000_000)
+    })
+
+    it('should throw when auth response payload is not a plain object or accessToken is missing', () => {
+      assert.throws(
+        () => defaultParseAuthResponse(null as any),
+        /must be a JSON object/
+      )
+      assert.throws(
+        () => toAuthTokenState({ response: { accessToken: '   ' } }),
+        /missing accessToken/
+      )
+    })
+
+    it('should preserve optional refreshToken, tokenType, and metadata in normalizeTokenStateInput', () => {
+      const full = normalizeTokenStateInput({
+        input: {
+          accessToken: 'a',
+          refreshToken: 'r',
+          tokenType: 'Custom',
+          expiresAtMs: 1_800_000_000_000,
+          metadata: { role: 'admin' },
+        },
+      })
+      assert.equal(full?.refreshToken, 'r')
+      assert.equal(full?.tokenType, 'Custom')
+      assert.deepEqual(full?.metadata, { role: 'admin' })
+
+      const minimal = normalizeTokenStateInput({
+        input: {
+          accessToken: 'a',
+          expiresAtMs: 1_800_000_000_000,
+        },
+      })
+      assert.isUndefined(minimal?.refreshToken)
+      assert.isUndefined(minimal?.tokenType)
+      assert.isUndefined(minimal?.metadata)
+
+      const overrideOnly = mergeHttpClientConfig({
+        overrides: {
+          http: { headers: { 'x-only': '1' } },
+        },
+      })
+      assert.deepEqual(overrideOnly.http?.headers, { 'x-only': '1' })
+    })
+
+    it('should handle empty, malformed, and Buffer-fallback JWT decoding in getJwtExpiryMs', () => {
+      assert.isUndefined(getJwtExpiryMs(''))
+      assert.isUndefined(getJwtExpiryMs('aaa.%%%'))
+      assert.isUndefined(getJwtExpiryMs('aaa.bm90LWpzb24'))
+      assert.isUndefined(getJwtExpiryMs(buildFakeJwt({ sub: 'no-exp' })))
+
+      const originalAtob = globalThis.atob
+      const originalBuffer = globalThis.Buffer
+      try {
+        ;(globalThis as any).atob = undefined
+        const jwt = buildFakeJwt({ exp: 2_000_000_000 })
+        assert.equal(getJwtExpiryMs(jwt), 2_000_000_000_000)
+        ;(globalThis as any).Buffer = undefined
+        assert.isUndefined(getJwtExpiryMs(jwt))
+      } finally {
+        ;(globalThis as any).atob = originalAtob
+        ;(globalThis as any).Buffer = originalBuffer
+      }
+    })
+
+    it('should cover defaults and missing inputs for expiry check, background delay, endpoint URL, auth attachment, and log sanitization', () => {
+      assert.isTrue(isTokenExpiringOrExpired({ state: undefined }))
+      assert.isTrue(isTokenExpiringOrExpired({ state: { accessToken: '' } }))
+      assert.isFalse(
+        isTokenExpiringOrExpired({
+          state: { accessToken: 'tok', expiresAtMs: Date.now() + 600_000 },
+        })
+      )
+
+      assert.isUndefined(calculateBackgroundRefreshDelayMs({}))
+      assert.isNumber(
+        calculateBackgroundRefreshDelayMs({
+          expiresAtMs: Date.now() + 300_000,
+        })
+      )
+
+      assert.equal(resolveEndpointUrl({ pathOrUrl: '/login' }), '/login')
+      assert.equal(
+        resolveEndpointUrl({
+          baseUrl: 'https://api.example.com',
+          pathOrUrl: 'oauth/token',
+        }),
+        'https://api.example.com/oauth/token'
+      )
+
+      const customResult = {
+        url: '/custom',
+        headers: AxiosHeaders.from({}),
+      } as any
+      const attached = attachAuthToRequestConfig({
+        requestConfig: { url: '/orig', headers: AxiosHeaders.from({}) } as any,
+        tokenState: { accessToken: 'tok' },
+        applyAuthToRequest: () => customResult,
+      })
+      assert.strictEqual(attached, customResult)
+
+      assert.isUndefined(sanitizeUrlForLogging(undefined))
+      assert.equal(
+        sanitizeUrlForLogging('https://api.example.com/login'),
+        'https://api.example.com/login'
+      )
+    })
   })
 })

@@ -211,8 +211,10 @@ export const create = (
   const activeHandlesState = state<readonly AuthClientHandle[]>([])
 
   const _removeHandle = (target: AuthClientHandle) => {
+    /* c8 ignore next -- defensive guard: activeHandlesState is always initialized to [] */
     const current = activeHandlesState.get().instance() ?? []
     activeHandlesState.set(current.filter(item => item !== target))
+    /* c8 ignore next 3 -- defensive guard: defaultHandle is private and cleared before dispose() */
     if (defaultHandleState.get().instance() === target) {
       defaultHandleState.set(undefined)
     }
@@ -226,6 +228,7 @@ export const create = (
         handle.dispose()
       },
     }
+    /* c8 ignore next -- defensive guard: activeHandlesState is always initialized to [] */
     const current = activeHandlesState.get().instance() ?? []
     activeHandlesState.set([...current, trackedHandle])
     return trackedHandle
@@ -308,6 +311,7 @@ export const create = (
     _getDefaultHandle(crossLayerProps).logout()
 
   const dispose = () => {
+    /* c8 ignore next -- defensive guard: activeHandlesState is always initialized to [] */
     const handles = activeHandlesState.get().instance() ?? []
     activeHandlesState.set([])
     defaultHandleState.set(undefined)

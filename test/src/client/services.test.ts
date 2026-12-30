@@ -603,5 +603,76 @@ describe('/src/client/services.ts', () => {
       // Already manually disposed, so layer dispose should not call it again
       assert.equal(disposeSecondary.callCount, 1)
     })
+
+    it('should handle login without props, setState with formatter-only and plain state, and createClient without config', async () => {
+      const post = sinon.stub().resolves({
+        data: {
+          token: 'tok-default',
+          loginApproach: 'apiKey',
+          user: { id: 'u1' },
+        },
+      })
+      sinon.stub(axios, 'create').returns(makeStubAxiosInstance(post))
+
+      const services = create({
+        config: {
+          [AuthNamespace.Client]: {
+            baseUrl: 'https://api.example.com',
+            credentials: { apiKeyAuth: { key: 'k-1' } },
+          },
+        },
+      } as any)
+
+      const loginRes = await services.login(undefined as any)
+      assert.equal(loginRes.token, 'tok-default')
+
+      await services.setState({
+        token: 'tok-fmt',
+        formatter: key => `Custom ${key}`,
+      })
+      assert.equal((await services.getAuth())?.key, 'tok-fmt')
+
+      await services.setState({
+        token: 'tok-plain',
+      })
+      assert.equal((await services.getState())?.token, 'tok-plain')
+
+      const servicesNoConfig = create({
+        services: {
+          [AuthNamespace.HttpClient]: {
+            createClient: sinon.stub().returns({
+              http: makeStubAxiosInstance(sinon.stub()),
+              authenticate: sinon.stub(),
+              refresh: sinon.stub(),
+              ensureAuthenticated: sinon.stub(),
+              getState: sinon.stub(),
+              setState: sinon.stub(),
+              logout: sinon.stub(),
+              dispose: sinon.stub(),
+            }),
+          },
+        },
+      } as any)
+      const standalone = servicesNoConfig.createClient({
+        baseUrl: 'https://standalone.example.com',
+      })
+      assert.isFunction(standalone.login)
+      servicesNoConfig.dispose()
+
+      const servicesWithApiConfig = create({
+        config: {
+          [AuthNamespace.Api]: {
+            authentication: {
+              clientBaseUrl: 'https://api-fallback.example.com',
+              loginApproaches: [],
+            },
+          },
+        },
+      } as any)
+      const apiStandalone = servicesWithApiConfig.createClient({})
+      assert.isFunction(apiStandalone.login)
+      servicesWithApiConfig.dispose()
+      services.dispose()
+    })
   })
 })

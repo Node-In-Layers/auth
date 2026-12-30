@@ -157,6 +157,7 @@ describe('/src/http-client/config.ts', () => {
           login: {
             method: {
               type: AuthMethodType.ClientCertificate,
+              httpsAgent: {},
               useCertForApiRequests: true,
               clientId: 'mtls-client',
             },
@@ -228,6 +229,27 @@ describe('/src/http-client/config.ts', () => {
       }
       const actual = httpClientConfigSchema.safeParse(input)
       assert.isFalse(actual.success)
+    })
+
+    it('should reject non-object or null client_certificate httpsAgent', () => {
+      const actualNull = httpClientConfigSchema.safeParse({
+        login: {
+          method: {
+            type: AuthMethodType.ClientCertificate,
+            httpsAgent: null,
+          },
+        },
+      })
+      const actualPrimitive = httpClientConfigSchema.safeParse({
+        login: {
+          method: {
+            type: AuthMethodType.ClientCertificate,
+            httpsAgent: 'not-an-agent',
+          },
+        },
+      })
+      assert.isFalse(actualNull.success)
+      assert.isFalse(actualPrimitive.success)
     })
   })
 })

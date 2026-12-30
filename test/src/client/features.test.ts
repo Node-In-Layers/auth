@@ -34,6 +34,8 @@ describe('/src/client/features.ts', () => {
       const getAuth = sinon
         .stub()
         .resolves({ key: 't1', header: 'Authorization' })
+      const getState = sinon.stub().resolves({ token: 't1' })
+      const setState = sinon.stub().resolves()
       const features = create({
         services: {
           [AuthNamespace.Client]: {
@@ -41,6 +43,8 @@ describe('/src/client/features.ts', () => {
             refresh,
             logout,
             getAuth,
+            getState,
+            setState,
           },
         },
       } as any)
@@ -53,6 +57,8 @@ describe('/src/client/features.ts', () => {
       })
       const refreshActual = await features.refresh({})
       const authActual = await features.getAuth()
+      const stateActual = await features.getState()
+      await features.setState({ token: 't1' })
       await features.logout({})
 
       assert.equal(loginActual.token, 't1')
@@ -61,6 +67,9 @@ describe('/src/client/features.ts', () => {
       assert.equal(login.callCount, 1)
       assert.equal(refresh.callCount, 1)
       assert.equal(getAuth.callCount, 1)
+      assert.equal(stateActual?.token, 't1')
+      assert.equal(getState.callCount, 1)
+      assert.equal(setState.callCount, 1)
       assert.equal(logout.callCount, 1)
 
       const loginPolicy = getFunctionLoggingOptions(features.login)

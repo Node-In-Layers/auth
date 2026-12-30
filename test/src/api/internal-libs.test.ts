@@ -30,6 +30,19 @@ import {
   parseTokenExchangeResponseData,
   timingSafeStringEqual,
   resolveSharedSecretService,
+  getOidcJwksUris,
+  getParseOidcPayloadIdentifiers,
+  summarizeLoginFeatureArgsForLog,
+  summarizeLoginResultForLog,
+  summarizeAuthenticateResultForLog,
+  summarizeRefreshFeatureArgsForLog,
+  summarizeRefreshResultForLog,
+  summarizeUserForLog,
+  summarizeJwtForLog,
+  summarizeRefreshTokenResultForLog,
+  summarizeJwksPayloadForLog,
+  summarizeTokenExchangeRequestForLog,
+  summarizeTokenExchangeResultForLog,
   type _JwtPayload,
 } from '../../../src/api/internal-libs.js'
 
@@ -816,6 +829,274 @@ describe('/src/api/internal-libs.ts', () => {
         tokenType: undefined,
         expiresInSeconds: undefined,
         scope: undefined,
+      })
+    })
+  })
+
+  describe('#additional internal-libs edge cases and log summarizers', () => {
+    it('should cover resolveSharedSecretService disabled, missing services, hints, and multi-service short-circuit', () => {
+      assert.isUndefined(resolveSharedSecretService('s', undefined, undefined))
+      assert.isUndefined(
+        resolveSharedSecretService('s', undefined, {
+          enabled: false,
+          secret: 's',
+        })
+      )
+      assert.isUndefined(resolveSharedSecretService('s', undefined, {}))
+      assert.isUndefined(
+        resolveSharedSecretService('s', 'missing', {
+          services: { svcA: { secret: 's' } },
+        })
+      )
+      const matchedHint = resolveSharedSecretService('s1', 'svcA', {
+        services: { svcA: { secret: 's1' }, svcB: { secret: 's2' } },
+      })
+      assert.equal(matchedHint?.serviceName, 'svcA')
+
+      const matchedFirst = resolveSharedSecretService('s1', undefined, {
+        services: { svcA: { secret: 's1' }, svcB: { secret: 's1' } },
+      })
+      assert.equal(matchedFirst?.serviceName, 'svcA')
+    })
+
+    it('should cover unpackAuthentication invalid approach ids, missing api service, and passthroughOnly without loginApproaches', () => {
+      const makeCtx = (approach: string) =>
+        ({
+          config: {
+            [AuthNamespace.Api]: {
+              authentication: {
+                loginApproaches: [approach],
+              },
+            },
+          },
+          services: {
+            [AuthNamespace.Api]: {},
+            getServices: () => ({}),
+          },
+        }) as any
+
+      assert.throws(
+        () => unpackAuthentication(makeCtx('nodot')),
+        /Invalid login approach id/
+      )
+      assert.throws(
+        () => unpackAuthentication(makeCtx('.svc')),
+        /Invalid login approach id/
+      )
+      assert.throws(
+        () => unpackAuthentication(makeCtx('domain.')),
+        /Invalid login approach id/
+      )
+
+      assert.throws(
+        () =>
+          unpackAuthentication({
+            config: {
+              [AuthNamespace.Api]: {
+                authentication: {
+                  loginApproaches: ['domain.fn'],
+                },
+              },
+            },
+            services: {},
+          } as any),
+        /not found in context\.services/
+      )
+
+      const passthroughUnpacked = unpackAuthentication({
+        config: {
+          [AuthNamespace.Api]: {
+            authentication: {
+              oauth: { passthrough: { enabled: true } },
+            },
+          },
+        },
+        services: {
+          [AuthNamespace.Api]: {},
+        },
+      } as any)
+      assert.deepEqual(passthroughUnpacked.loginApproaches, [])
+    })
+
+    it('should cover default password hash options, invalid digest rejection, non-finite hash parts, oidc helpers, and createMcpResponse isError option', async () => {
+      const defaultHash = await hashPassword('pw', 'sec')
+      assert.isTrue(await verifyPasswordHash('pw', defaultHash, 'sec'))
+
+      const invalidDigestErr = await hashPassword('pw', 'sec', {
+        digest: 'not-a-digest',
+      }).then(
+        () => undefined,
+        err => err as Error
+      )
+      assert.isDefined(invalidDigestErr)
+
+      assert.isFalse(
+        await verifyPasswordHash('pw', 'pbkdf2$sha256$NaN$32$00$00', 'sec')
+      )
+      assert.isFalse(
+        await verifyPasswordHash('pw', 'pbkdf2$sha256$1000$NaN$00$00', 'sec')
+      )
+
+      assert.deepEqual(getOidcJwksUris({ loginApproaches: [] }), [])
+      const parser = (p: any) => ({ sub: p.sub })
+      assert.equal(
+        getParseOidcPayloadIdentifiers({
+          loginApproaches: [],
+          oauth: { oidc: { parsePayloadIdentifiers: parser } },
+        }),
+        parser
+      )
+
+      const mcpErr = createMcpResponse({ ok: false }, { isError: true })
+      assert.isTrue(mcpErr.isError)
+    })
+
+    it('should cover all log summarizer helpers across full, empty, and error inputs', () => {
+      const errObj = createErrorObject('E_CODE', 'bad')
+
+      assert.deepEqual(
+        summarizeLoginFeatureArgsForLog({
+          ip: '1.2.3.4',
+          userAgent: 'ua',
+          request: { a: 1 },
+        }),
+        { ip: '1.2.3.4', userAgent: 'ua', requestKeys: ['a'] }
+      )
+      assert.deepEqual(summarizeLoginFeatureArgsForLog(undefined), {
+        requestKeys: [],
+      })
+
+      assert.deepEqual(summarizeLoginResultForLog(errObj), {
+        error: { code: 'E_CODE', message: 'bad' },
+      })
+      assert.deepEqual(
+        summarizeLoginResultForLog({
+          user: { id: 'u1' },
+          loginApproach: 'basic',
+          token: 't',
+          refreshToken: 'r',
+        }),
+        {
+          userId: 'u1',
+          loginApproach: 'basic',
+          hasToken: true,
+          hasRefreshToken: true,
+        }
+      )
+      assert.deepEqual(summarizeLoginResultForLog({}), {
+        hasToken: false,
+        hasRefreshToken: false,
+      })
+
+      assert.deepEqual(summarizeAuthenticateResultForLog(errObj), {
+        error: { code: 'E_CODE', message: 'bad' },
+      })
+      assert.deepEqual(summarizeAuthenticateResultForLog(undefined), {
+        authenticated: true,
+      })
+      assert.deepEqual(
+        summarizeAuthenticateResultForLog({ id: 'u1', enabled: true }),
+        { userId: 'u1', enabled: true }
+      )
+      assert.deepEqual(summarizeAuthenticateResultForLog({}), {})
+
+      assert.deepEqual(
+        summarizeRefreshFeatureArgsForLog({
+          ip: '1.2.3.4',
+          userAgent: 'ua',
+          request: { refreshToken: 'r' },
+        }),
+        { ip: '1.2.3.4', userAgent: 'ua', hasRefreshToken: true }
+      )
+      assert.deepEqual(summarizeRefreshFeatureArgsForLog(undefined), {
+        hasRefreshToken: false,
+      })
+
+      assert.deepEqual(summarizeRefreshResultForLog(errObj), {
+        error: { code: 'E_CODE', message: 'bad' },
+      })
+      assert.deepEqual(
+        summarizeRefreshResultForLog({
+          user: { id: 'u1' },
+          token: 't',
+          refreshToken: 'r',
+        }),
+        { userId: 'u1', hasToken: true, hasRefreshToken: true }
+      )
+      assert.deepEqual(summarizeRefreshResultForLog({}), {
+        hasToken: false,
+        hasRefreshToken: false,
+      })
+
+      assert.isUndefined(summarizeUserForLog(undefined))
+      assert.deepEqual(
+        summarizeUserForLog({ id: 'u1', enabled: true } as any),
+        {
+          userId: 'u1',
+          enabled: true,
+        }
+      )
+      assert.deepEqual(summarizeUserForLog({} as any), {})
+
+      assert.deepEqual(summarizeJwtForLog({ token: 't' }), { hasToken: true })
+      assert.deepEqual(summarizeJwtForLog(undefined), { hasToken: false })
+
+      assert.deepEqual(
+        summarizeRefreshTokenResultForLog({
+          token: 't',
+          expiresAt: '2030-01-01',
+          ttlSeconds: 60,
+        }),
+        { expiresAt: '2030-01-01', ttlSeconds: 60, hasToken: true }
+      )
+      assert.deepEqual(summarizeRefreshTokenResultForLog(undefined), {
+        hasToken: false,
+      })
+
+      assert.deepEqual(summarizeJwksPayloadForLog(null), {})
+      assert.deepEqual(summarizeJwksPayloadForLog([]), {})
+      assert.deepEqual(
+        summarizeJwksPayloadForLog({ sub: 's1', iss: 'https://iss' }),
+        { sub: 's1', iss: 'https://iss' }
+      )
+      assert.deepEqual(summarizeJwksPayloadForLog({ sub: 123, iss: 456 }), {})
+
+      assert.deepEqual(
+        summarizeTokenExchangeRequestForLog({
+          target: 'svc',
+          subjectToken: 'st',
+          audience: 'aud',
+          resource: 'res',
+          scope: 'sc',
+        }),
+        {
+          target: 'svc',
+          hasSubjectToken: true,
+          audience: 'aud',
+          resource: 'res',
+          scope: 'sc',
+        }
+      )
+      assert.deepEqual(summarizeTokenExchangeRequestForLog(undefined), {
+        hasSubjectToken: false,
+      })
+
+      assert.deepEqual(
+        summarizeTokenExchangeResultForLog({
+          accessToken: 'at',
+          tokenType: 'Bearer',
+          expiresInSeconds: 60,
+          scope: 'sc',
+        }),
+        {
+          hasAccessToken: true,
+          tokenType: 'Bearer',
+          expiresInSeconds: 60,
+          scope: 'sc',
+        }
+      )
+      assert.deepEqual(summarizeTokenExchangeResultForLog(undefined), {
+        hasAccessToken: false,
       })
     })
   })

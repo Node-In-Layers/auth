@@ -167,6 +167,30 @@ describe('/src/mcp-client/internal-libs.ts', () => {
       })
     })
 
+    it('should return the auth client slice unchanged when no baseUrl can be derived', () => {
+      const slice = resolveAuthClientSlice(
+        {
+          environment: 'test',
+          [McpClientNamespace.client]: {
+            domains: [dummyDomain],
+            mcp: {
+              connection: {
+                type: 'cli',
+                path: '/usr/local/bin/mcp',
+              },
+            },
+          },
+          [AuthNamespace.Client]: {
+            credentials: { apiKeyAuth: { key: 'k-1' } },
+          },
+        },
+        undefined
+      )
+      assert.deepEqual(slice, {
+        credentials: { apiKeyAuth: { key: 'k-1' } },
+      })
+    })
+
     it('should return undefined when slice is omitted and no baseUrl can be derived (cli connection)', () => {
       const slice = resolveAuthClientSlice(
         {
@@ -230,6 +254,22 @@ describe('/src/mcp-client/internal-libs.ts', () => {
         customMerged[McpClientNamespace.client].authAdapter.authFunctionName,
         'resolveAuth'
       )
+    })
+
+    it('should omit the auth client slice when no baseUrl can be resolved', () => {
+      const merged = buildMergedMcpClientConfig({
+        environment: 'test',
+        [McpClientNamespace.client]: {
+          domains: [dummyDomain],
+          mcp: {
+            connection: {
+              type: 'cli',
+              path: '/usr/local/bin/mcp',
+            },
+          },
+        },
+      })
+      assert.isUndefined(merged[AuthNamespace.Client])
     })
   })
 })

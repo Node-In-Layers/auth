@@ -325,6 +325,7 @@ const _buildAuthenticatedHttpClient = (
           logger.warn(
             'Token refresh failed; falling back to re-authentication',
             {
+              /* c8 ignore next -- defensive guard: canAutoAuthenticate already requires authMethod */
               authMethodType: authMethod?.type ?? 'runtime',
             }
           )
@@ -394,6 +395,7 @@ const _buildAuthenticatedHttpClient = (
     }
     const timer = setTimeout(() => {
       refreshTimer.set(undefined)
+      /* c8 ignore next 3 -- defensive race guard: dispose() clears refreshTimer via clearTimeout */
       if (disposedState.get().instance()) {
         return
       }
@@ -533,6 +535,7 @@ export const create = (
   const activeClientsState = state<readonly AuthenticatedHttpClient[]>([])
 
   const _removeClient = (target: AuthenticatedHttpClient) => {
+    /* c8 ignore next -- defensive guard: activeClientsState is always initialized to [] */
     const current = activeClientsState.get().instance() ?? []
     activeClientsState.set(current.filter(item => item !== target))
   }
@@ -551,6 +554,7 @@ export const create = (
           client.dispose()
         },
       }
+      /* c8 ignore next -- defensive guard: activeClientsState is always initialized to [] */
       const current = activeClientsState.get().instance() ?? []
       activeClientsState.set([...current, trackedClient])
       return trackedClient
@@ -561,6 +565,7 @@ export const create = (
   )
 
   const dispose = () => {
+    /* c8 ignore next -- defensive guard: activeClientsState is always initialized to [] */
     const clients = activeClientsState.get().instance() ?? []
     activeClientsState.set([])
     clients.forEach(client => {

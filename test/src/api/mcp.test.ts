@@ -102,5 +102,46 @@ describe('/src/api/mcp.ts', () => {
         handler,
       })
     })
+
+    it('should skip registering a route when no handler is provided', () => {
+      const input = createMockMcpContext()
+      const mcpApi = create(input.context)
+      mcpApi.addUnprotectedRoute('/health', 'GET')
+      mcpApi.addCustomProtectedRoute('/protected', 'POST')
+      assert.equal(input.host.addAdditionalRoute.callCount, 2)
+    })
+
+    it('should skip default login routes when oauth passthrough is enabled', () => {
+      const input = createMockMcpContext({
+        authentication: {
+          oauth: { passthrough: { enabled: true } },
+        },
+      })
+      create(input.context)
+      assert.equal(input.host.addAdditionalRoute.callCount, 0)
+    })
+
+    it('should skip auth and authorization middleware when configured', () => {
+      const input = createMockMcpContext({
+        authentication: {
+          skipAllAuthentication: true,
+        },
+        authorization: {
+          skipAllAuthorization: true,
+        },
+      })
+      create(input.context)
+      assert.equal(input.host.addPreRouteMiddleware.callCount, 0)
+    })
+
+    it('should register protected and unprotected features', () => {
+      const input = createMockMcpContext()
+      const mcpApi = create(input.context)
+      const feature = Object.assign(sinon.stub(), { functionName: 'custom' })
+      mcpApi.addProtectedFeature(feature as any)
+      mcpApi.addProtectedFeature(feature as any, { name: 'custom-protected' })
+      mcpApi.addUnprotectedFeature(feature as any, { name: 'open' })
+      assert.isAtLeast(input.host.addAnnotatedFunction.callCount, 5)
+    })
   })
 })

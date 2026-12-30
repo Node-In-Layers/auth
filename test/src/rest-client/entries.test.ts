@@ -269,5 +269,24 @@ describe('/src/rest-client/entries.ts', () => {
       await clientA.logout()
       assert.equal((await clientB.getAuth())?.key, 'tenant-b-jwt')
     })
+
+    it('should fall back to an empty object when the auth client domain exposes no features', async () => {
+      const customAuthDomain = {
+        name: authClient.name,
+      }
+      const client = await createClient({
+        environment: 'test',
+        [RestClientNamespace.Client]: {
+          domains: [
+            restData,
+            restCore,
+            customAuthDomain as any,
+            makeWidgetsDomain(),
+          ],
+          baseUrl: 'https://api.example.com',
+        },
+      })
+      assert.isUndefined((client as any).login)
+    })
   })
 })

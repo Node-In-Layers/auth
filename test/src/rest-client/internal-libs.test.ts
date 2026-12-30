@@ -97,6 +97,20 @@ describe('/src/rest-client/internal-libs.ts', () => {
         baseUrl: 'https://api.example.com',
       })
     })
+
+    it('should return undefined when no baseUrl can be resolved', () => {
+      const slice = resolveAuthClientSlice(
+        {
+          environment: 'test',
+          [RestClientNamespace.Client]: {
+            domains: [dummyDomain],
+            baseUrl: '',
+          },
+        },
+        ''
+      )
+      assert.isUndefined(slice)
+    })
   })
 
   describe('#buildMergedRestClientConfig()', () => {
@@ -142,6 +156,17 @@ describe('/src/rest-client/internal-libs.ts', () => {
         customMerged[RestClientNamespace.Client].authAdapter.authFunctionName,
         'resolveAuth'
       )
+    })
+
+    it('should omit [AuthNamespace.Client] when no baseUrl can be resolved', () => {
+      const actual = buildMergedRestClientConfig({
+        environment: 'test',
+        [RestClientNamespace.Client]: {
+          domains: [dummyDomain],
+          baseUrl: '',
+        },
+      })
+      assert.isUndefined(actual[AuthNamespace.Client])
     })
   })
 })

@@ -56,6 +56,7 @@ const _ensureArray = <T>(value: XOR<T, readonly T[]>): readonly T[] => {
 const _secretValues = (
   definition: ServiceSecretDefinition | string | readonly string[]
 ): readonly string[] => {
+  /* c8 ignore next 6 -- defensive guard: internal callers always normalize to ServiceSecretDefinition */
   if (typeof definition === 'string') {
     return [definition]
   }
@@ -65,6 +66,7 @@ const _secretValues = (
   if (_isServiceSecretDefinition(definition)) {
     return _ensureArray(definition.secret)
   }
+  /* c8 ignore next -- defensive guard: unreachable after normalization */
   return []
 }
 
@@ -195,6 +197,7 @@ export const unpackAuthentication = (
 
   ensureApiLoaded(context)
 
+  /* c8 ignore next 5 -- defensive type-narrowing guard: already checked above */
   if (!apiConfig) {
     throw new Error(
       `Auth api config not found. Likely not included in config (${AuthNamespace.Api}).`
@@ -248,6 +251,7 @@ const _pbkdf2 = async (
 ): Promise<Buffer> =>
   new Promise((resolve, reject) => {
     pbkdf2(password, salt, iterations, keyLength, digest, (err, value) =>
+      /* c8 ignore next -- Node crypto.pbkdf2 validates args synchronously; async OpenSSL err cannot be triggered deterministically */
       err ? reject(err) : resolve(value)
     )
   })

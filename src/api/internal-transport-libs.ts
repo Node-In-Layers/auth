@@ -1,4 +1,3 @@
-import flow from 'lodash/flow.js'
 import {
   Config,
   createErrorObject,
@@ -341,7 +340,7 @@ export const addUnprotectedRouteRegistration = (
   })
 }
 
-const _flow = [
+const _authorizationHandlers = [
   isExecuteFunctionData,
   isExecuteFeatureData,
   isExecuteModelData,
@@ -351,16 +350,10 @@ const _flow = [
   isExecuteModelBulkInsert,
   isExecuteModelBulkDelete,
   isExecuteModelRetrieve,
-].map(func => (data, previousResult = undefined) => {
-  if (previousResult) {
-    return previousResult
-  }
-  return func(data)
-})
+]
 
-const _isAuthorizationHandled = req => {
-  return flow(_flow)(req)
-}
+const _isAuthorizationHandled = (data: unknown): boolean =>
+  _authorizationHandlers.some(func => func(data))
 
 export const authorizationMiddleware =
   (context: FeaturesContext<Config, ApiServicesLayer>) =>
@@ -369,7 +362,7 @@ export const authorizationMiddleware =
     // Only MCP/transport "execute" payloads go through policy. Everything else
     // (e.g. GET /health, POST /login, JSON-RPC) is already gated by auth middleware
     // or is intentionally unauthenticated — do not require req.user here.
-    if (!_isAuthorizationHandled(req)) {
+    if (!_isAuthorizationHandled(data)) {
       next()
       return
     }

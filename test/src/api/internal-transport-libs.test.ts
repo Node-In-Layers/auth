@@ -1,6 +1,7 @@
 import { assert } from 'chai'
 import * as sinon from 'sinon'
 import { createErrorObject, isErrorObject } from '@node-in-layers/core'
+import { AuthNamespace, PolicyAction } from '../../../src/types.js'
 import {
   NOT_AUTHORIZED,
   normalizeMethod,
@@ -14,6 +15,7 @@ import {
   createRefreshHandler,
   addProtectedRouteRegistration,
   addUnprotectedRouteRegistration,
+  authorizationMiddleware,
 } from '../../../src/api/internal-transport-libs.js'
 import type { ApiProtectedRouteRegistration } from '../../../src/api/types.js'
 import type { User } from '../../../src/core/types.js'
@@ -527,6 +529,290 @@ describe('/src/api/internal-transport-libs.ts', () => {
         path: '/path',
         method: 'GET',
       })
+    })
+  })
+
+  describe('#additional transport edge cases and #authorizationMiddleware()', () => {
+    it('should handle MCP non-RPC POST /, top-level toolName/name, arguments.featureName, auth error objects, and auth rejections', async () => {
+      const errObj = createErrorObject('AUTH_FAILED', 'bad')
+      const authenticate = sinon.stub()
+      const middleware = createMcpProtectedMiddleware(
+        [],
+        new Set<string>(['open-tool', 'open-feat']),
+        authenticate
+      )
+
+      // Non-RPC POST / with non-record body
+      const next1 = sinon.stub()
+      await middleware(
+        { path: '/', method: 'POST', headers: {}, body: null } as any,
+        createMockRes(),
+        next1
+      )
+      assert.isTrue(next1.calledOnce)
+
+      // Top-level body.toolName matching unprotected
+      const next2 = sinon.stub()
+      await middleware(
+        {
+          path: '/mcp',
+          method: 'POST',
+          headers: {},
+          body: { method: 'tools/call', toolName: 'open-tool' },
+        } as any,
+        createMockRes(),
+        next2
+      )
+      assert.isTrue(next2.calledOnce)
+
+      // Top-level body.name matching unprotected
+      const next3 = sinon.stub()
+      await middleware(
+        {
+          path: '/mcp',
+          method: 'POST',
+          headers: {},
+          body: { method: 'tools/call', name: 'open-tool' },
+        } as any,
+        createMockRes(),
+        next3
+      )
+      assert.isTrue(next3.calledOnce)
+
+      // Top-level body.arguments.featureName matching unprotected
+      const next4 = sinon.stub()
+      await middleware(
+        {
+          path: '/mcp',
+          method: 'POST',
+          headers: {},
+          body: {
+            method: 'tools/call',
+            arguments: { featureName: 'open-feat' },
+          },
+        } as any,
+        createMockRes(),
+        next4
+      )
+      assert.isTrue(next4.calledOnce)
+
+      // params.arguments.featureName matching unprotected
+      const next5 = sinon.stub()
+      await middleware(
+        {
+          path: '/mcp',
+          method: 'POST',
+          headers: {},
+          body: {
+            method: 'tools/call',
+            params: { arguments: { featureName: 'open-feat' } },
+          },
+        } as any,
+        createMockRes(),
+        next5
+      )
+      assert.isTrue(next5.calledOnce)
+
+      // Non-record body on protected route -> missing token / auth error object / auth throw
+      authenticate.onCall(0).resolves(errObj)
+      const resErr = createMockRes()
+      await middleware(
+        {
+          path: '/mcp',
+          method: 'POST',
+          headers: { authorization: 'Bearer bad' },
+          body: null,
+        } as any,
+        resErr,
+        sinon.stub()
+      )
+      assert.isTrue(resErr.status.calledOnceWith(NOT_AUTHORIZED))
+      assert.isTrue(resErr.json.calledOnceWith(errObj))
+
+      authenticate.onCall(1).rejects(new Error('auth exploded'))
+      const resReject = createMockRes()
+      await middleware(
+        {
+          path: '/mcp',
+          method: 'POST',
+          headers: { authorization: 'Bearer boom' },
+          body: { method: 'tools/call', params: { other: 1 } },
+        } as any,
+        resReject,
+        sinon.stub()
+      )
+      assert.isTrue(resReject.status.calledOnceWith(NOT_AUTHORIZED))
+    })
+
+    it('should handle non-object bodies, array user-agent headers, and crossLayerProps checks in login/refresh handlers', async () => {
+      const login = sinon.stub().resolves({ token: 't' })
+      const loginHandler = createLoginHandler(login)
+      await loginHandler(
+        {
+          body: null,
+          ip: '127.0.0.1',
+          headers: { 'user-agent': ['ua-1', 'ua-2'] },
+        } as any,
+        createMockRes(),
+        { logging: 'not-an-object' } as any
+      )
+      assert.equal(login.firstCall.args.length, 1)
+      assert.equal(login.firstCall.args[0].userAgent, 'ua-1')
+
+      await loginHandler(
+        {
+          body: {},
+          ip: '127.0.0.1',
+          headers: {},
+        } as any,
+        createMockRes(),
+        { logging: { overrides: {} } } as any
+      )
+      assert.equal(login.secondCall.args.length, 2)
+
+      await loginHandler(
+        {
+          body: {},
+          ip: '127.0.0.1',
+          headers: {},
+        } as any,
+        createMockRes(),
+        { logging: { otel: {} } } as any
+      )
+      assert.equal(login.thirdCall.args.length, 2)
+
+      const refresh = sinon.stub().resolves({ token: 't2' })
+      const refreshHandler = createRefreshHandler(refresh)
+      await refreshHandler(
+        { body: null, ip: '127.0.0.1', headers: {} } as any,
+        createMockRes()
+      )
+      assert.deepEqual(refresh.firstCall.args[0].request, {})
+    })
+
+    it('should pass through non-handled requests and enforce policy for function, feature, and model execute payloads in authorizationMiddleware', async () => {
+      const warn = sinon.stub()
+      const authorize = sinon.stub()
+      const context = {
+        features: {
+          [AuthNamespace.Api]: {
+            authorize,
+          },
+        },
+        log: {
+          getInnerLogger: () => ({ warn }),
+        },
+      } as any
+      const mw = authorizationMiddleware(context)
+
+      // 1. Non-handled request passes through without requiring req.user
+      const nextPass = sinon.stub()
+      await mw({ body: {} } as any, createMockRes(), nextPass)
+      assert.isTrue(nextPass.calledOnce)
+
+      // 2. Handled request without req.user returns 401
+      const resNoUser = createMockRes()
+      const nextNoUser = sinon.stub()
+      await mw(
+        { body: { functionName: 'myFn', args: {} } } as any,
+        resNoUser,
+        nextNoUser
+      )
+      assert.isTrue(resNoUser.status.calledOnceWith(NOT_AUTHORIZED))
+      assert.isTrue(nextNoUser.notCalled)
+
+      // 3. Execute function: authorize returns error object -> 401 + warn
+      const fnErr = createErrorObject('AUTHZ_ERR', 'boom')
+      authorize.onCall(0).resolves(fnErr)
+      const resFnErr = createMockRes()
+      await mw(
+        {
+          user: { id: 'u-1' },
+          ip: '127.0.0.1',
+          id: 'req-1',
+          body: { functionName: 'myFn', args: { organizationId: 'org-1' } },
+        } as any,
+        resFnErr,
+        sinon.stub()
+      )
+      assert.isTrue(resFnErr.status.calledOnceWith(NOT_AUTHORIZED))
+      assert.isTrue(resFnErr.json.calledOnceWith(fnErr))
+      assert.equal(warn.callCount, 1)
+
+      // 4. Execute function: authorize returns Deny -> 401 Not authorized
+      authorize.onCall(1).resolves({ action: PolicyAction.Deny })
+      const resFnDeny = createMockRes()
+      await mw(
+        {
+          user: { id: 'u-1' },
+          body: { functionName: 'myFn', args: {} },
+        } as any,
+        resFnDeny,
+        sinon.stub()
+      )
+      assert.isTrue(resFnDeny.status.calledOnceWith(NOT_AUTHORIZED))
+
+      // 5. Execute function: authorize returns Allow -> next()
+      authorize.onCall(2).resolves({ action: PolicyAction.Allow })
+      const nextFnAllow = sinon.stub()
+      await mw(
+        {
+          user: { id: 'u-1' },
+          body: { functionName: 'myFn', args: {} },
+        } as any,
+        createMockRes(),
+        nextFnAllow
+      )
+      assert.isTrue(nextFnAllow.calledOnce)
+
+      // 6. Execute feature: authorize returns error object -> 401 + warn
+      const featErr = createErrorObject('AUTHZ_FEAT_ERR', 'bad')
+      authorize.onCall(3).resolves(featErr)
+      const resFeatErr = createMockRes()
+      await mw(
+        {
+          user: { id: 'u-1' },
+          body: {
+            toolName: 'execute_feature',
+            domain: 'billing',
+            featureName: 'getInvoice',
+          },
+        } as any,
+        resFeatErr,
+        sinon.stub()
+      )
+      assert.isTrue(resFeatErr.status.calledOnceWith(NOT_AUTHORIZED))
+      assert.isTrue(resFeatErr.json.calledOnceWith(featErr))
+      assert.equal(warn.callCount, 2)
+
+      // 7. Execute feature: authorize returns Allow -> next()
+      authorize.onCall(4).resolves({ action: PolicyAction.Allow })
+      const nextFeatAllow = sinon.stub()
+      await mw(
+        {
+          user: { id: 'u-1' },
+          body: {
+            toolName: 'execute_feature',
+            domain: 'billing',
+            featureName: 'getInvoice',
+          },
+        } as any,
+        createMockRes(),
+        nextFeatAllow
+      )
+      assert.isTrue(nextFeatAllow.calledOnce)
+
+      // 8. Execute model payload -> falls through to next()
+      const nextModel = sinon.stub()
+      await mw(
+        {
+          user: { id: 'u-1' },
+          body: { toolName: 'model_save', action: 'save' },
+        } as any,
+        createMockRes(),
+        nextModel
+      )
+      assert.isTrue(nextModel.calledOnce)
     })
   })
 })

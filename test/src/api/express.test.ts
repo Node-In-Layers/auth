@@ -77,5 +77,34 @@ describe('/src/api/express.ts', () => {
         handler,
       ])
     })
+
+    it('should skip registering a route when no handler is provided', () => {
+      const input = createMockExpressContext()
+      const expressApi = create(input.context)
+      expressApi.addUnprotectedRoute('/health', 'GET')
+      expressApi.addCustomProtectedRoute('/protected', 'POST')
+      assert.equal(input.host.addRoute.callCount, 2)
+    })
+
+    it('should skip default login routes when oauth passthrough is enabled', () => {
+      const input = createMockExpressContext({
+        authentication: {
+          oauth: { passthrough: { enabled: true } },
+        },
+      })
+      create(input.context)
+      assert.equal(input.host.addRoute.callCount, 0)
+      assert.equal(input.host.addPreRouteMiddleware.callCount, 1)
+    })
+
+    it('should skip protected middleware when skipAllAuthentication is true', () => {
+      const input = createMockExpressContext({
+        authentication: {
+          skipAllAuthentication: true,
+        },
+      })
+      create(input.context)
+      assert.equal(input.host.addPreRouteMiddleware.callCount, 0)
+    })
   })
 })

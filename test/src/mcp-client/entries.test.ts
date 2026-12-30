@@ -401,5 +401,29 @@ describe('/src/mcp-client/entries.ts', () => {
       await clientA.logout()
       assert.equal((await clientB.getAuth())?.key, 'tenant-b-jwt')
     })
+
+    it('should fall back to an empty object when the auth client domain exposes no features', async () => {
+      const customAuthDomain = {
+        name: authClient.name,
+      }
+      const client = await createClient({
+        environment: 'test',
+        [McpClientNamespace.client]: {
+          domains: [
+            mcpClientData,
+            mcpClientMcp,
+            customAuthDomain as any,
+            makeWidgetsDomain(),
+          ],
+          mcp: {
+            connection: {
+              type: 'http',
+              url: 'https://mcp.example.com',
+            },
+          },
+        },
+      })
+      assert.isUndefined((client as any).login)
+    })
   })
 })
