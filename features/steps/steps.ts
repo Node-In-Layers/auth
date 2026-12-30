@@ -2277,7 +2277,7 @@ Then(
   }
 )
 
-BeforeAll(async function () {
+BeforeAll({ timeout: 300_000 }, async function () {
   await _stopTestMcpServerContainers()
   await GenericContainer.fromDockerfile(
     '.',

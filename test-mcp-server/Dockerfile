@@ -1,8 +1,8 @@
 FROM node:22-slim
 WORKDIR /app
-COPY . .
-RUN npm ci && npm run build
+COPY dist ./dist
+COPY test-mcp-server ./test-mcp-server
 WORKDIR /app/test-mcp-server
-RUN npm ci
+RUN npm ci --no-audit --no-fund
 EXPOSE 3000
 CMD ["node_modules/.bin/tsx", "bin/mcp_server.mts", "cucumber"]
